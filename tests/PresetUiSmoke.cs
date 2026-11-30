@@ -21,6 +21,12 @@ internal static class PresetUiSmoke
                 var settings = Application.OpenForms.OfType<SettingsForm>().Single();
                 var picker = Find<ComboBox>(settings, control => control.AccessibleName == "编辑预设");
                 Require(picker.SelectedIndex == 1, "设置页未选中当前预设");
+                var vibration = Find<ComboBox>(settings, control => control.AccessibleName == "震动模式");
+                Require(vibration.SelectedIndex == 0, "默认震动模式异常");
+                vibration.SelectedIndex = 1;
+                Require(file.Load().VibrationMode == VibrationMode.Grips, "震动模式在保存前已生效");
+                Require(FindButton(settings, "试左侧").Visible && FindButton(settings, "试右侧").Visible,
+                    "试震按钮未显示");
                 picker.SelectedIndex = 2;
                 Require(!Descendants(settings).Any(control => control.Text is "选择窗口…" or "目标窗口状态"),
                     "设置页仍显示窗口关联");
@@ -40,14 +46,22 @@ internal static class PresetUiSmoke
 
                 var loaded = file.Load();
                 Require(loaded.ActivePreset == 2, "保存影响了当前预设");
+                Require(loaded.VibrationMode == VibrationMode.Triggers, "震动模式未保存");
                 Require(loaded.Presets.Custom.Bindings[Buttons.X].Shortcut == new Shortcut(0x5A), "录入的按键未保存");
                 Require(loaded.Presets.Lightroom.Bindings[Buttons.A].Shortcut == new Shortcut(0x31), "保存覆盖了另一套预设");
                 Require(GetPresetItems(menu)[1].Checked, "编辑其他预设时改变了托盘选中项");
             }
 
             using (var reopened = new TrayContext(directory, new LocalLog(directory)))
-                Require(GetPresetItems(GetMenu(reopened))[1].Checked, "重新启动未恢复上次选中的预设");
-            Console.WriteLine("通过  托盘切换、设置页录入并单独保存、重启恢复预设");
+            {
+                var menu = GetMenu(reopened);
+                Require(GetPresetItems(menu)[1].Checked, "重新启动未恢复上次选中的预设");
+                menu.Items[0].PerformClick();
+                var settings = Application.OpenForms.OfType<SettingsForm>().Single();
+                Require(Find<ComboBox>(settings, control => control.AccessibleName == "震动模式").SelectedIndex == 1,
+                    "重新启动未恢复震动模式");
+            }
+            Console.WriteLine("通过  托盘切换、设置页录入及保存、试震按钮、重启恢复预设与震动模式");
             return 0;
         }
         catch (Exception ex)

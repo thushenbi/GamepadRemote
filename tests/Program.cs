@@ -30,6 +30,11 @@ internal static class Tests
             ("Kindle 和 Lightroom 的扳机分别只启动一次震动且按时停止", VibrationDuration),
             ("Kindle 和 Lightroom 的 A、B 键不控制马达", ButtonsNeverVibrate),
             ("快速翻页更新震动截止时间", RapidVibration),
+            ("同侧扳机震动随成功动作触发并按时停止", TriggerOnlyVibration),
+            ("更换设备或模式后只清理原马达并等待新按键", TriggerDeviceSwitch),
+            ("试震使用临时参数且不会发送键鼠输入", PreviewVibration),
+            ("扳机模式保留 XInput 键鼠映射并处理试震不可用", TriggerFallback),
+            ("Windows 手柄读数转换保持按键和模拟量方向", WindowsGamepadReading),
             ("左摇杆死区、斜向、速度和回中", Pointer),
             ("右摇杆方向、速度和回中", Wheel),
             ("L3 单击，长按不重复", Click),
@@ -192,6 +197,129 @@ internal static class Tests
         Equal(2, sim.Io.Motors.Count);
         sim.Step(new Pad(), 1);
         Equal((ushort)0, sim.Io.Motors.Last().Strength);
+    }
+
+    private static void TriggerOnlyVibration()
+    {
+        foreach (var settings in new[] { Defaults, LightroomSettings })
+        {
+            var sim = new Simulation { Settings = settings with { VibrationMode = VibrationMode.Triggers } };
+            var device = new SimulatedTriggerController();
+            sim.Io.TriggerController = device;
+            sim.Step();
+            sim.Step(new(0, LT: 200));
+            Equal(((ushort)9830, (ushort)0), device.Motors.Single());
+            sim.Step(new Pad());
+            sim.Step(new(0, RT: 200));
+            Equal(((ushort)0, (ushort)9830), device.Motors.Last());
+            sim.Step(new(0, RT: 200), 59);
+            Equal(2, device.Motors.Count);
+            sim.Step(new(0, RT: 200), 1);
+            sim.Step(new(0, RT: 200), 100);
+            Equal(3, device.Motors.Count);
+            Equal(((ushort)0, (ushort)0), device.Motors.Last());
+
+            sim.Step(new Pad());
+            sim.Io.SendSuccessful = false;
+            sim.Step(new(0, LT: 200));
+            sim.Step(new Pad());
+            sim.Io.SendSuccessful = true;
+            sim.Settings = sim.Settings with { VibrationPercent = 0 };
+            sim.Step(new(0, RT: 200));
+            Equal(3, device.Motors.Count);
+            Equal(0, sim.Io.Motors.Count);
+        }
+
+        var shortcuts = new Simulation { Settings = LightroomSettings with { VibrationMode = VibrationMode.Triggers } };
+        var controller = new SimulatedTriggerController();
+        shortcuts.Io.TriggerController = controller;
+        shortcuts.Io.FailedShortcut = new Shortcut(0x25);
+        shortcuts.Step();
+        shortcuts.Step(new(0, LT: 200, RT: 200));
+        Equal(((ushort)0, (ushort)9830), controller.Motors.Single());
+    }
+
+    private static void TriggerDeviceSwitch()
+    {
+        var sim = new Simulation { Settings = Defaults with { VibrationMode = VibrationMode.Triggers } };
+        var original = new SimulatedTriggerController();
+        sim.Io.TriggerController = original;
+        sim.Step();
+        sim.Step(new(0, RT: 200));
+        var replacement = new SimulatedTriggerController();
+        sim.Io.TriggerController = replacement;
+        sim.Step(new(0, RT: 200));
+        Equal(((ushort)0, (ushort)0), original.Motors.Last());
+        Equal(0, replacement.Motors.Count);
+        Equal(1, sim.Io.Inputs.Count);
+        sim.Step(new Pad());
+        sim.Step(new(0, LT: 200));
+        Equal(((ushort)9830, (ushort)0), replacement.Motors.Single());
+
+        sim.Settings = Defaults;
+        sim.Step(new(0, LT: 200));
+        Equal(((ushort)0, (ushort)0), replacement.Motors.Last());
+        Equal(0, sim.Io.Motors.Count);
+        sim.Step(new Pad());
+        sim.Step(new(0, LT: 200));
+        Equal((0, (ushort)9830), sim.Io.Motors.Single());
+    }
+
+    private static void PreviewVibration()
+    {
+        var sim = new Simulation { Settings = Defaults with { Enabled = false } };
+        var device = new SimulatedTriggerController();
+        sim.Io.TriggerController = device;
+        sim.Io.Focus = null;
+        var preview = new VibrationEffect(VibrationMode.Triggers, Buttons.RT, 30, 35);
+        var status = sim.Step(new(Buttons.A), allowPreview: true, preview: preview);
+        Equal(PreviewResult.Started, status.Preview);
+        Equal(((ushort)0, (ushort)19660), device.Motors.Single());
+        sim.Step(new Pad(), 34, allowPreview: true);
+        Equal(1, device.Motors.Count);
+        sim.Step(new Pad(), 1, allowPreview: true);
+        Equal(((ushort)0, (ushort)0), device.Motors.Last());
+        Equal(PreviewResult.ZeroStrength,
+            sim.Step(new Pad(), allowPreview: true, preview: preview with { Percent = 0 }).Preview);
+        Equal(2, device.Motors.Count);
+        sim.Step(new Pad(), allowPreview: true, preview: preview with { Triggers = Buttons.LT });
+        Equal(((ushort)19660, (ushort)0), device.Motors.Last());
+        sim.Step(new Pad(), 1);
+        Equal(((ushort)0, (ushort)0), device.Motors.Last());
+        sim.Step(new Pad(), allowPreview: true, preview: preview with { Mode = VibrationMode.Grips });
+        Equal((0, (ushort)19660), sim.Io.Motors.Single());
+        sim.Step(new Pad(), 1, suspended: true, allowPreview: true);
+        Equal((0, (ushort)0), sim.Io.Motors.Last());
+        Equal(0, sim.Io.Inputs.Count);
+        Equal(0, sim.Io.Shortcuts.Count);
+    }
+
+    private static void TriggerFallback()
+    {
+        var sim = new Simulation { Settings = Defaults with { VibrationMode = VibrationMode.Triggers } };
+        sim.Step();
+        sim.Step(new(0, RT: 200));
+        Equal(InputKind.Next, sim.Io.Inputs.Single());
+        Equal(0, sim.Io.Motors.Count);
+        sim.Io.Focus = null;
+        var preview = new VibrationEffect(VibrationMode.Triggers, Buttons.LT, 15, 60);
+        Equal(PreviewResult.NoController, sim.Step(new Pad(), allowPreview: true, preview: preview).Preview);
+
+        var device = new SimulatedTriggerController { CanVibrate = false };
+        sim.Io.TriggerController = device;
+        Equal(PreviewResult.Failed, sim.Step(new Pad(), allowPreview: true, preview: preview).Preview);
+        Equal(0, sim.Io.Motors.Count);
+    }
+
+    private static void WindowsGamepadReading()
+    {
+        var reading = new GameInputGamepads.GamepadState
+        {
+            Buttons = 0x100 | 0x04 | 0x400 | 0x01,
+            LeftTrigger = 1, RightTrigger = 0.5f, LeftX = -1, LeftY = 1, RightY = -1
+        };
+        Equal(new Pad(Buttons.Left | Buttons.A | Buttons.LB | Buttons.Menu, 255, 128, -32768, 32767, -32768),
+            reading.ToPad());
     }
 
     private static void Pointer()
@@ -444,12 +572,14 @@ internal static class Tests
                     .Add(Buttons.Y, new(BindingAction.Keyboard, new(0x5A, Modifiers.Control)))
             };
             var updated = Defaults with { MouseSpeed = 1600, Enabled = false, ActivePreset = 2,
+                VibrationMode = VibrationMode.Triggers,
                 Presets = Defaults.Presets.With(3, custom) };
             file.Save(updated);
             var loaded = file.Load();
             Equal(1600, loaded.MouseSpeed);
             True(!loaded.Enabled);
             Equal(2, loaded.ActivePreset);
+            Equal(VibrationMode.Triggers, loaded.VibrationMode);
             for (int number = 1; number <= 3; number++)
             {
                 var expected = updated.Presets.Get(number);
@@ -459,7 +589,8 @@ internal static class Tests
             file.Save(Defaults);
             Equal(1, file.Load().ActivePreset);
             foreach (string broken in new[] { "not JSON", "null", """{"RightDeadZone":101}""",
-                """{"ActivePreset":4}""", """{"Presets":null}""", """{"Presets":{"Kindle":{"Bindings":null}}}""" })
+                """{"ActivePreset":4}""", """{"VibrationMode":2}""", """{"Presets":null}""",
+                """{"Presets":{"Kindle":{"Bindings":null}}}""" })
             {
                 File.WriteAllText(path, broken);
                 bool failed = false;
@@ -493,6 +624,7 @@ internal static class Tests
             Equal(1, migrated.ActivePreset);
             Equal(1300, migrated.MouseSpeed);
             Equal(33, migrated.VibrationPercent);
+            Equal(VibrationMode.Grips, migrated.VibrationMode);
             True(!migrated.Enabled);
             Equal(PresetSet.Defaults.Kindle.Bindings, migrated.CurrentPreset.Bindings);
             Equal(PresetSet.Defaults.Lightroom, migrated.Presets.Lightroom);
@@ -658,10 +790,11 @@ internal static class Tests
     {
         var log = new LocalLog(Path.Combine(AppContext.BaseDirectory, "probe"));
         using var detector = new WindowDetector(log);
-        var io = new WindowsIo(detector, log);
+        using var io = new WindowsIo(detector, log);
         Console.WriteLine($"当前桌面是否检测到可映射的前台窗口：{detector.Foreground().HasValue}");
         for (int slot = 0; slot < 4; slot++)
             Console.WriteLine($"XInput {slot}：{(io.Read(slot).HasValue ? "可读取" : "未连接")}");
+        Console.WriteLine($"Windows GameInput 手柄：{Task.Run(io.DescribeGameInput).GetAwaiter().GetResult()}");
         return 0;
     }
 
@@ -687,11 +820,14 @@ internal static class Tests
 
         internal LoopStatus Step() => Step(new Pad());
 
-        internal LoopStatus Step(Pad? pad, double elapsed = 10, bool suspended = false, bool editingBindings = false)
+        internal LoopStatus Step(Pad? pad, double elapsed = 10, bool suspended = false, bool editingBindings = false,
+            bool allowPreview = false, VibrationEffect? preview = null)
         {
             Io.Pads[0] = pad;
+            if (Io.TriggerController is { } device)
+                device.Input = pad;
             time += elapsed;
-            return Loop.Tick(Settings, time, suspended, editingBindings);
+            return Loop.Tick(Settings, time, suspended, editingBindings, allowPreview, preview);
         }
     }
 
@@ -704,11 +840,13 @@ internal static class Tests
         internal readonly List<(int Slot, ushort Strength)> Motors = [];
         internal bool StillCurrent = true, InputReady = true, SendSuccessful = true;
         internal Shortcut? FailedShortcut;
+        internal SimulatedTriggerController? TriggerController;
         internal int Reads;
 
         public Focus? Foreground() => Focus;
         public bool StillForeground(Focus focus) => StillCurrent && Focus == focus;
         public Pad? Read(int slot) { Reads++; return Pads[slot]; }
+        public ITriggerController? FindTriggerController() => TriggerController;
 
         public bool Send(InputKind kind, int x, int y)
         {
@@ -726,6 +864,20 @@ internal static class Tests
         {
             Motors.Add((slot, strength));
             return true;
+        }
+    }
+
+    private sealed class SimulatedTriggerController : ITriggerController
+    {
+        internal Pad? Input;
+        internal bool CanVibrate = true;
+        internal readonly List<(ushort Left, ushort Right)> Motors = [];
+
+        public Pad? Read() => Input;
+        public bool SetVibration(ushort left, ushort right)
+        {
+            Motors.Add((left, right));
+            return CanVibrate;
         }
     }
 }

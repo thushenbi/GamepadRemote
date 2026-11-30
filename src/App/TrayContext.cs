@@ -11,6 +11,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly PreferencesFile file;
     private readonly LocalLog log;
     private readonly WindowDetector windows;
+    private readonly WindowsIo io;
     private readonly Polling polling;
     private readonly ContextMenuStrip menu = new();
     private readonly NotifyIcon icon;
@@ -48,7 +49,8 @@ internal sealed class TrayContext : ApplicationContext
 
         savedEnabled = settings.Enabled;
         windows = new(log);
-        polling = new(new WindowsIo(windows, log), log, settings);
+        io = new(windows, log);
+        polling = new(io, log, settings);
         menu.Items.Add("打开设置", null, (_, _) => OpenSettings());
         var presets = new ToolStripMenuItem("切换预设");
         presetItems = Enumerable.Range(1, 3).Select(number => new ToolStripMenuItem(PresetSet.Name(number),
@@ -91,7 +93,8 @@ internal sealed class TrayContext : ApplicationContext
     private void OpenSettings()
     {
         if (form is null || form.IsDisposed)
-            form = new SettingsForm(settings, Save, SetEnabled, polling.SetEditingBindings, ExitThread);
+            form = new SettingsForm(settings, Save, SetEnabled, polling.SetEditingBindings,
+                polling.SetPreviewAvailable, polling.Preview, ExitThread);
         UpdateStatus();
         form.Show();
         form.Activate();
@@ -185,12 +188,14 @@ internal sealed class TrayContext : ApplicationContext
         }
 
         form?.ShowStatus(
-            status.Slot.HasValue ? $"已连接（编号 {status.Slot}）" : "未连接",
+            settings.VibrationMode == VibrationMode.Triggers && status.TriggerConnected ? "已连接（扳机模式）" :
+                settings.VibrationMode == VibrationMode.Triggers && status.Slot.HasValue ? "已连接（扳机震动不可用）" :
+                status.Slot.HasValue ? $"已连接（编号 {status.Slot}）" : "未连接",
             PresetSet.Name(settings.ActivePreset),
             snapshot.Failed ? "异常停止，请重启程序" : status.Counting ? "正在计时，继续按住以退出" :
                 canMap ? "已启用" : "已暂停",
             enable.Enabled, pause.Enabled, snapshot.Failed ? "手柄处理异常，请查看本地日志。" :
-                notice ?? (conflictPresent ? "检测到其他手柄映射软件已启动，可能发生冲突。" : ""));
+                notice ?? (conflictPresent ? "检测到其他手柄映射软件已启动，可能发生冲突。" : ""), snapshot);
     }
 
     private static bool IsRunning(string name)
@@ -225,6 +230,7 @@ internal sealed class TrayContext : ApplicationContext
             SystemEvents.PowerModeChanged -= PowerChanged;
             SystemEvents.SessionEnding -= SessionEnding;
             polling.Dispose();
+            io.Dispose();
             windows.Dispose();
             icon.Visible = false;
             icon.Dispose();

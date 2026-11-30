@@ -3,8 +3,11 @@ using System.Text.Json.Serialization;
 
 namespace KindleController.Core;
 
+public enum VibrationMode { Grips, Triggers }
+
 public sealed record Preferences
 {
+    public VibrationMode VibrationMode { get; init; }
     public int VibrationPercent { get; init; } = 15;
     public int VibrationMilliseconds { get; init; } = 60;
     public int MouseSpeed { get; init; } = 900;
@@ -21,7 +24,8 @@ public sealed record Preferences
     [JsonIgnore] public int TriggerRelease => TriggerThreshold * 5 / 8;
 
     [JsonIgnore] public bool IsValid =>
-        VibrationPercent is >= 0 and <= 100 && VibrationMilliseconds is >= 10 and <= 250 &&
+        Enum.IsDefined(VibrationMode) && VibrationPercent is >= 0 and <= 100 &&
+        VibrationMilliseconds is >= 10 and <= 250 &&
         MouseSpeed is >= 100 and <= 2500 && LeftDeadZone is >= 5 and <= 60 &&
         ScrollSpeed is >= 1 and <= 20 && RightDeadZone is >= 5 and <= 60 &&
         TriggerThreshold is >= 32 and <= 250 && ActivePreset is >= 1 and <= 3 &&

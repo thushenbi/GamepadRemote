@@ -14,7 +14,8 @@ internal static class ForegroundUiSmoke
     {
         var log = new LocalLog(Path.Combine(AppContext.BaseDirectory, "probe"));
         using var windows = new WindowDetector(log);
-        var io = new TestInput(new WindowsIo(windows, log));
+        using var windowsIo = new WindowsIo(windows, log);
+        var io = new TestInput(windowsIo);
         var loop = new ControllerLoop(io);
         var settings = new Preferences { ActivePreset = 2 };
         double time = 0;
@@ -114,6 +115,7 @@ internal static class ForegroundUiSmoke
         public bool Send(InputKind kind, int x, int y) => throw new InvalidOperationException();
         public bool ReleasePendingInput() => io.ReleasePendingInput();
         public bool SetVibration(int slot, ushort strength) => true;
+        public ITriggerController? FindTriggerController() => null;
         public bool SendShortcut(Shortcut shortcut)
         {
             Sent++;

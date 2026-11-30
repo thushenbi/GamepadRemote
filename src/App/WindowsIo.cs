@@ -4,13 +4,24 @@ using Shortcut = KindleController.Core.Shortcut;
 
 namespace KindleController;
 
-internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControllerIo
+internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControllerIo, IDisposable
 {
     private static readonly int InputSize = Marshal.SizeOf<Native.Input>();
+    private readonly Lazy<GameInputGamepads?> gameInput = new(() => GameInputGamepads.Open(log));
     private Native.Input[]? pendingRelease;
 
     public Focus? Foreground() => windows.Foreground();
     public bool StillForeground(Focus focus) => windows.IsCurrent(focus);
+
+    public ITriggerController? FindTriggerController() => gameInput.Value?.Find();
+
+    public string DescribeGameInput() => gameInput.Value?.Describe() ?? "接口不可用";
+
+    public void Dispose()
+    {
+        if (gameInput.IsValueCreated)
+            gameInput.Value?.Dispose();
+    }
 
     public Pad? Read(int slot)
     {

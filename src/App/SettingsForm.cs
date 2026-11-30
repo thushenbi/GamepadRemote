@@ -8,13 +8,26 @@ internal sealed class SettingsForm : Form
     private readonly Label activePreset = StatusLabel();
     private readonly Label mapping = StatusLabel();
     private readonly Label notice = StatusLabel();
+    private readonly Label previewStatus = StatusLabel();
     private readonly Button enable, pause;
+    private readonly Button previewLeft, previewRight;
     private readonly TableLayoutPanel fields;
     private readonly NumericUpDown vibration, duration, mouse, left, scroll, right, trigger;
+    private readonly ComboBox vibrationMode;
+    private readonly Func<int, VibrationEffect, bool> preview;
+    private bool gripsAvailable, triggersAvailable;
+    private int nextPreviewId;
+    private int? pendingPreviewId;
+    private string previewFeedback = "";
+
+    private VibrationMode SelectedVibrationMode =>
+        vibrationMode.SelectedIndex == 1 ? VibrationMode.Triggers : VibrationMode.Grips;
 
     public SettingsForm(Preferences settings, Func<Preferences, int, MappingPreset, bool> save,
-        Action<bool> setEnabled, Action<bool> setEditingBindings, Action exit)
+        Action<bool> setEnabled, Action<bool> setEditingBindings, Action<bool> setPreviewAvailable,
+        Func<int, VibrationEffect, bool> preview, Action exit)
     {
+        this.preview = preview;
         Text = "KindleController 设置";
         Icon = SystemIcons.Application;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -69,8 +82,28 @@ internal sealed class SettingsForm : Form
         }));
         AddRow("编辑预设", presetControls);
 
+        vibrationMode = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, AccessibleName = "震动模式"
+        };
+        vibrationMode.Items.AddRange(["双握把同步短震", "同侧扳机轻震"]);
+        vibrationMode.SelectedIndex = settings.VibrationMode == VibrationMode.Triggers ? 1 : 0;
+        AddRow("震动模式", vibrationMode);
         vibration = Number("震动强度（%）", 0, 100, settings.VibrationPercent);
         duration = Number("震动时长（毫秒）", 10, 250, settings.VibrationMilliseconds, 5);
+        previewLeft = MakeButton("试左侧", () => Preview(Buttons.LT));
+        previewRight = MakeButton("试右侧", () => Preview(Buttons.RT));
+        var previewButtons = ButtonRow();
+        previewButtons.Controls.AddRange([previewLeft, previewRight]);
+        AddRow("试震", previewButtons);
+        previewStatus.MaximumSize = new Size(460, 0);
+        AddWide(previewStatus);
+        vibrationMode.SelectedIndexChanged += (_, _) =>
+        {
+            pendingPreviewId = null;
+            previewFeedback = "";
+            UpdatePreview();
+        };
         mouse = Number("鼠标满幅速度（像素/秒）", 100, 2500, settings.MouseSpeed, 50);
         left = Number("左摇杆死区（%）", 5, 60, settings.LeftDeadZone);
         scroll = Number("滚动满幅速度（格/秒）", 1, 20, settings.ScrollSpeed);
@@ -86,7 +119,8 @@ internal sealed class SettingsForm : Form
             saved.Text = "";
             if (save(new Preferences
             {
-                VibrationPercent = (int)vibration.Value, VibrationMilliseconds = (int)duration.Value,
+                VibrationMode = SelectedVibrationMode, VibrationPercent = (int)vibration.Value,
+                VibrationMilliseconds = (int)duration.Value,
                 MouseSpeed = (int)mouse.Value, LeftDeadZone = (int)left.Value, ScrollSpeed = (int)scroll.Value,
                 RightDeadZone = (int)right.Value, TriggerThreshold = (int)trigger.Value
             }, number, drafts.Get(number)))
@@ -96,6 +130,13 @@ internal sealed class SettingsForm : Form
         AddWide(saved);
         notice.MaximumSize = new Size(460, 0);
         AddWide(notice);
+        Activated += (_, _) => setPreviewAvailable(true);
+        Deactivate += (_, _) => setPreviewAvailable(false);
+        VisibleChanged += (_, _) =>
+        {
+            if (!Visible)
+                setPreviewAvailable(false);
+        };
         FormClosing += (_, e) =>
         {
             if (e.CloseReason is CloseReason.WindowsShutDown or CloseReason.ApplicationExitCall)
@@ -103,10 +144,11 @@ internal sealed class SettingsForm : Form
             e.Cancel = true;
             Hide();
         };
+        UpdatePreview();
     }
 
     public void ShowStatus(string controllerText, string presetText, string mappingText,
-        bool canEnable, bool canPause, string noticeText)
+        bool canEnable, bool canPause, string noticeText, Polling.Snapshot snapshot)
     {
         controller.Text = controllerText;
         activePreset.Text = presetText;
@@ -114,6 +156,46 @@ internal sealed class SettingsForm : Form
         enable.Enabled = canEnable;
         pause.Enabled = canPause;
         notice.Text = noticeText;
+        gripsAvailable = !snapshot.Failed && snapshot.Status.Slot.HasValue;
+        triggersAvailable = !snapshot.Failed && snapshot.Status.TriggerConnected;
+        if (pendingPreviewId.HasValue && pendingPreviewId == snapshot.PreviewId)
+        {
+            pendingPreviewId = null;
+            previewFeedback = snapshot.Preview switch
+            {
+                PreviewResult.Started => "已发送试震。",
+                PreviewResult.ZeroStrength => "当前震动强度为 0%。",
+                PreviewResult.NoController => "手柄已断开或未被当前模式识别。",
+                PreviewResult.Failed => "试震发送失败，请检查手柄连接。",
+                _ => "请在设置窗口处于前台时试震。"
+            };
+        }
+        UpdatePreview();
+    }
+
+    private void Preview(Buttons side)
+    {
+        var effect = new VibrationEffect(SelectedVibrationMode, side, (int)vibration.Value, (int)duration.Value);
+        int id = ++nextPreviewId;
+        if (preview(id, effect))
+        {
+            pendingPreviewId = id;
+            previewFeedback = "";
+        }
+        else
+        {
+            pendingPreviewId = null;
+            previewFeedback = "当前无法试震。";
+        }
+        UpdatePreview();
+    }
+
+    private void UpdatePreview()
+    {
+        bool triggers = SelectedVibrationMode == VibrationMode.Triggers;
+        previewLeft.Enabled = previewRight.Enabled = triggers ? triggersAvailable : gripsAvailable;
+        previewStatus.Text = previewLeft.Enabled ? previewFeedback :
+            triggers && gripsAvailable ? "当前连接未检测到可用于扳机试震的手柄。" : "未检测到可试震的手柄。";
     }
 
     private static Label StatusLabel() => new()

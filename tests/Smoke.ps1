@@ -102,6 +102,10 @@ try {
     $pause = Find-Control '暂停映射'
     $enable = Find-Control '启用映射'
     if ($null -eq $pause -or $null -eq $enable) { throw '未找到映射设置按钮。' }
+    foreach ($name in '试左侧', '试右侧') {
+        if ($null -eq (Find-Control $name)) { throw "未找到设置控件：$name" }
+    }
+    '通过  发布版显示左右试震按钮'
     if ($pause.Current.IsEnabled) {
         Invoke-Control $pause
         $null = Wait-For { (Find-Control '启用映射').Current.IsEnabled } '暂停映射后仍无法启用。'

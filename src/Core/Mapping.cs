@@ -13,9 +13,9 @@ public readonly record struct Pad(Buttons Buttons, byte LT = 0, byte RT = 0,
 
 public enum Page { None, Previous, Next }
 
-public readonly record struct ShortcutAction(Shortcut Shortcut, bool Vibrate);
+public readonly record struct ShortcutAction(Shortcut Shortcut, Buttons VibrationTriggers);
 
-public readonly record struct Actions(Page Page = Page.None, bool VibratePage = false,
+public readonly record struct Actions(Page Page = Page.None, Buttons PageVibrationTriggers = 0,
     bool Click = false, int X = 0, int Y = 0, int Wheel = 0,
     bool Exit = false, bool Counting = false, IReadOnlyList<ShortcutAction>? Shortcuts = null);
 
@@ -87,7 +87,9 @@ public sealed class Mapping
         pendingChordButtons &= down;
         held = down;
 
-        bool previous = false, next = false, vibratePage = false, click = false;
+        bool previous = false, next = false, click = false;
+        Buttons pageVibrationTriggers = 0;
+        const Buttons triggers = Buttons.LT | Buttons.RT;
         List<ShortcutAction>? shortcuts = null;
         foreach (var (button, binding) in preferences.CurrentPreset.Bindings)
         {
@@ -96,17 +98,19 @@ public sealed class Mapping
             {
                 case BindingAction.PreviousPage:
                     previous |= active;
-                    vibratePage |= active && button == Buttons.LT;
+                    if (active)
+                        pageVibrationTriggers |= button & triggers;
                     break;
                 case BindingAction.NextPage:
                     next |= active;
-                    vibratePage |= active && button == Buttons.RT;
+                    if (active)
+                        pageVibrationTriggers |= button & triggers;
                     break;
                 case BindingAction.LeftClick when (pressed & button) != 0:
                     click = true;
                     break;
                 case BindingAction.Keyboard when (pressed & button) != 0:
-                    (shortcuts ??= []).Add(new(binding.Shortcut, Vibrate: button is Buttons.LT or Buttons.RT));
+                    (shortcuts ??= []).Add(new(binding.Shortcut, button & triggers));
                     break;
             }
         }
@@ -114,9 +118,11 @@ public sealed class Mapping
         if (!initializing && !pageBlocked && previous != next)
             page = previous ? Page.Previous : Page.Next;
         pageBlocked = previous || next;
+        if (page == Page.None)
+            pageVibrationTriggers = 0;
 
         if (preferences.ActivePreset != 1)
-            return new(page, page != Page.None && vibratePage, click, Shortcuts: shortcuts);
+            return new(page, pageVibrationTriggers, click, Shortcuts: shortcuts);
 
         var lx = Normalize(pad.LX);
         var ly = Normalize(pad.LY);
@@ -157,7 +163,7 @@ public sealed class Mapping
                 * preferences.ScrollSpeed * elapsed);
         }
 
-        return new(page, page != Page.None && vibratePage, click, TakeWhole(ref xRemainder),
+        return new(page, pageVibrationTriggers, click, TakeWhole(ref xRemainder),
             TakeWhole(ref yRemainder), TakeWhole(ref scrollRemainder), Shortcuts: shortcuts);
     }
 
