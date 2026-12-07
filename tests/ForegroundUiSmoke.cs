@@ -10,6 +10,9 @@ internal static class ForegroundUiSmoke
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(nint hwnd);
 
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
     public static int Run()
     {
         var log = new LocalLog(Path.Combine(AppContext.BaseDirectory, "probe"));
@@ -17,7 +20,8 @@ internal static class ForegroundUiSmoke
         using var windowsIo = new WindowsIo(windows, log);
         var io = new TestInput(windowsIo);
         var loop = new ControllerLoop(io);
-        var settings = new Preferences { ActivePreset = 2 };
+        var settings = new Preferences { ActivePreset = MappingPreset.Defaults[1].Id };
+        var arrows = settings.CurrentPreset! with { LeftStick = LeftStickMode.ArrowKeys };
         double time = 0;
         var held = new Pad(Buttons.A | Buttons.B, LT: 200, RT: 200);
 
@@ -57,15 +61,28 @@ internal static class ForegroundUiSmoke
         try
         {
             CheckReceiver(first);
+            settings = settings with { Presets = settings.Presets.SetItem(1, arrows) };
+            Tick(default);
+            var diagonal = new Pad(0, LX: 24000, LY: 24000);
+            Tick(diagonal);
+            Tick(diagonal, 1000);
+            int[] keys = [int.Parse(ReadLine(first)), int.Parse(ReadLine(first))];
+            if (!keys.Order().SequenceEqual([0x26, 0x27]) || GetAsyncKeyState(0x26) >= 0 || GetAsyncKeyState(0x27) >= 0)
+                throw new InvalidOperationException("斜推左摇杆时方向上键、方向右键未同时保持按下");
+            Tick(default);
+            if (GetAsyncKeyState(0x26) < 0 || GetAsyncKeyState(0x27) < 0)
+                throw new InvalidOperationException("左摇杆回中后方向键未释放");
+            settings = new Preferences { ActivePreset = MappingPreset.Defaults[1].Id };
             using var second = StartReceiver("手柄前台测试 B");
             try { CheckReceiver(second); }
             finally { CloseReceiver(second); }
         }
         finally
         {
+            loop.Stop();
             CloseReceiver(first);
         }
-        Console.WriteLine("通过  两个独立的 Windows 前台进程各收到四个正确按键，切换和长按均无重复");
+        Console.WriteLine("通过  Windows 前台窗口收到正确按键，左摇杆斜推保持按下、回中释放");
         return 0;
     }
 
@@ -114,6 +131,7 @@ internal static class ForegroundUiSmoke
         public Pad? Read(int slot) => slot == 0 ? Pad : null;
         public bool Send(InputKind kind, int x, int y) => throw new InvalidOperationException();
         public bool ReleasePendingInput() => io.ReleasePendingInput();
+        public bool SetArrowKeys(ArrowKeys arrows) => io.SetArrowKeys(arrows);
         public bool SetVibration(int slot, ushort strength) => true;
         public ITriggerController? FindTriggerController() => null;
         public bool SendShortcut(Shortcut shortcut)

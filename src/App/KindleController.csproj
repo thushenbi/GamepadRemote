@@ -6,8 +6,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>KindleController</AssemblyName>
+    <ApplicationIcon>Assets/KindleController.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="KindleController.KindleController.ico" />
+    <EmbeddedResource Include="Assets/Tabler-Icons-LICENSE.txt" />
     <ProjectReference Include="../Core/Core.csproj" />
     <InternalsVisibleTo Include="KindleController.Tests" />
   </ItemGroup>

@@ -7,8 +7,14 @@ namespace KindleController;
 internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControllerIo, IDisposable
 {
     private static readonly int InputSize = Marshal.SizeOf<Native.Input>();
+    private static readonly (ArrowKeys Direction, ushort Key, ushort Scan)[] ArrowCodes =
+    [
+        (ArrowKeys.Left, 0x25, 0x4B), (ArrowKeys.Up, 0x26, 0x48),
+        (ArrowKeys.Right, 0x27, 0x4D), (ArrowKeys.Down, 0x28, 0x50)
+    ];
     private readonly Lazy<GameInputGamepads?> gameInput = new(() => GameInputGamepads.Open(log));
     private Native.Input[]? pendingRelease;
+    private ArrowKeys heldArrows;
 
     public Focus? Foreground() => windows.Foreground();
     public bool StillForeground(Focus focus) => windows.IsCurrent(focus);
@@ -35,10 +41,11 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
 
     public bool Send(InputKind kind, int x, int y)
     {
+        if (kind is InputKind.Next or InputKind.Previous)
+            return SendShortcut(new Shortcut(kind == InputKind.Next ? (ushort)0x27 : (ushort)0x25));
+
         Native.Input[] events = kind switch
         {
-            InputKind.Next => [Key(0x27, false), Key(0x27, true)],
-            InputKind.Previous => [Key(0x25, false), Key(0x25, true)],
             InputKind.Click => [Mouse(0x0002), Mouse(0x0004)],
             InputKind.Move => [Mouse(0x0001, x, y)],
             InputKind.Wheel => [Mouse(0x0800, wheel: x * 120)],
@@ -47,7 +54,38 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
         return SendBatch(events);
     }
 
-    public bool SendShortcut(Shortcut shortcut) => SendBatch(ShortcutEvents(shortcut));
+    public bool SendShortcut(Shortcut shortcut)
+    {
+        foreach (var (direction, key, _) in ArrowCodes)
+            if (shortcut.Key == key && (heldArrows & direction) != 0)
+                return false;
+        return SendBatch(ShortcutEvents(shortcut));
+    }
+
+    public bool SetArrowKeys(ArrowKeys arrows) =>
+        UpdateArrowKeys(heldArrows & ~arrows, release: true) && UpdateArrowKeys(arrows & ~heldArrows, release: false);
+
+    private bool UpdateArrowKeys(ArrowKeys changed, bool release)
+    {
+        if (changed == ArrowKeys.None)
+            return true;
+
+        foreach (var (direction, _, scan) in ArrowCodes)
+        {
+            if ((changed & direction) == 0)
+                continue;
+
+            // KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY, with KEYEVENTF_KEYUP on release.
+            var input = new Native.Input
+            {
+                Type = 1, Data = new() { Keyboard = new() { Scan = scan, Flags = release ? 0xBu : 0x9u } }
+            };
+            if (Write([input]) == 0)
+                return false;
+            heldArrows ^= direction;
+        }
+        return true;
+    }
 
     internal static Native.Input[] ShortcutEvents(Shortcut shortcut)
     {

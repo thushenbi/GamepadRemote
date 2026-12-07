@@ -19,17 +19,30 @@ internal sealed class BindingsForm : Form
     ];
 
     public ImmutableDictionary<Buttons, Binding> Bindings { get; private set; }
+    public LeftStickMode LeftStick => (LeftStickMode)leftStick.SelectedIndex;
 
-    public BindingsForm(int number, ImmutableDictionary<Buttons, Binding> bindings)
+    private readonly ComboBox leftStick;
+
+    public BindingsForm(MappingPreset preset)
     {
-        Bindings = bindings;
-        var defaults = PresetSet.Defaults.Get(number).Bindings;
-        Text = $"{PresetSet.Name(number)} · 编辑按键";
+        Bindings = preset.Bindings;
+        var defaults = MappingPreset.Defaults.FirstOrDefault(value => value.Id == preset.Id)?.Bindings;
+        Text = $"{preset.Name} · 编辑按键";
+        Icon = AppIcon.Default;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
         MinimizeBox = false;
         MinimumSize = new Size(520, 370);
         ClientSize = new Size(540, 440);
+
+        leftStick = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, AccessibleName = "左摇杆方向"
+        };
+        leftStick.Items.AddRange(["未绑定", "移动鼠标", "键盘方向键（↑ ↓ ← →）"]);
+        leftStick.SelectedIndex = (int)preset.EffectiveLeftStick;
+        var stickRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4) };
+        stickRow.Controls.AddRange([new Label { Text = "左摇杆方向", AutoSize = true, Anchor = AnchorStyles.Left }, leftStick]);
 
         var list = new ListView
         {
@@ -65,7 +78,7 @@ internal sealed class BindingsForm : Form
         }
         var record = new Button { Text = "录入按键…", AutoSize = true };
         var clear = new Button { Text = "清空绑定", AutoSize = true };
-        var reset = new Button { Text = "恢复默认绑定", AutoSize = true };
+        var reset = new Button { Text = "恢复默认绑定", AutoSize = true, Visible = defaults is not null };
         var ok = new Button { Text = "确定", AutoSize = true, DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4) };
@@ -76,6 +89,7 @@ internal sealed class BindingsForm : Form
             Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8, 6, 8, 6)
         };
         Controls.Add(list);
+        Controls.Add(stickRow);
         Controls.Add(note);
         Controls.Add(actions);
         CancelButton = cancel;
@@ -89,7 +103,7 @@ internal sealed class BindingsForm : Form
         reset.Click += (_, _) =>
         {
             var item = list.SelectedItems[0];
-            SetBinding(item, defaults.TryGetValue((Buttons)item.Tag!, out var binding) ? binding : null);
+            SetBinding(item, defaults!.TryGetValue((Buttons)item.Tag!, out var binding) ? binding : null);
         };
     }
 }
@@ -104,6 +118,7 @@ internal sealed class ShortcutCapture : Form, IMessageFilter
     private ShortcutCapture()
     {
         Text = "录入键盘按键";
+        Icon = AppIcon.Default;
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         AutoScaleMode = AutoScaleMode.Dpi;

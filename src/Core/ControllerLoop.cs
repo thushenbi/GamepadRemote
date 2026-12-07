@@ -16,6 +16,7 @@ public interface IControllerIo
     bool Send(InputKind kind, int x = 0, int y = 0);
     bool SendShortcut(Shortcut shortcut);
     bool ReleasePendingInput();
+    bool SetArrowKeys(ArrowKeys arrows);
     bool SetVibration(int slot, ushort strength);
 }
 
@@ -29,7 +30,7 @@ public sealed class ControllerLoop(IControllerIo io)
 {
     private readonly Mapping mapping = new();
     private Focus? lastFocus;
-    private int lastPreset;
+    private Guid? lastPreset;
     private VibrationMode lastMode;
     private int? slot;
     private ITriggerController? mappedTriggerController, vibratingTriggerController;
@@ -58,6 +59,7 @@ public sealed class ControllerLoop(IControllerIo io)
 
         if (suspended)
         {
+            io.SetArrowKeys(ArrowKeys.None);
             StopVibration();
             slot = null;
             mappedTriggerController = null;
@@ -92,7 +94,10 @@ public sealed class ControllerLoop(IControllerIo io)
             new(slot, foreground ?? focus.HasValue, counting, exit, triggerPad.HasValue, previewResult);
 
         if (focus is not Focus target || pad is not Pad state)
+        {
+            io.SetArrowKeys(ArrowKeys.None);
             return Status();
+        }
 
         var actions = mapping.Step(state, true, settings.Enabled && inputReady, now, settings);
         if (actions.Counting || !settings.Enabled || !inputReady)
@@ -102,6 +107,15 @@ public sealed class ControllerLoop(IControllerIo io)
         {
             Stop();
             return Status(exit: true);
+        }
+
+        var arrows = actions.Arrows;
+        if (arrows != ArrowKeys.None && !io.StillForeground(target))
+            arrows = ArrowKeys.None;
+        if (!io.SetArrowKeys(arrows))
+        {
+            ClearMapping();
+            return Status(actions.Counting);
         }
 
         Buttons vibrationTriggers = 0;
@@ -225,6 +239,7 @@ public sealed class ControllerLoop(IControllerIo io)
         mapping.Reset();
         StopVibration();
         io.ReleasePendingInput();
+        io.SetArrowKeys(ArrowKeys.None);
     }
 
     private void StopVibration()

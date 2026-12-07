@@ -17,7 +17,8 @@ internal sealed class TrayContext : ApplicationContext
     private readonly NotifyIcon icon;
     private readonly System.Windows.Forms.Timer refresh = new() { Interval = 100 };
     private readonly ToolStripMenuItem enable, pause;
-    private readonly ToolStripMenuItem[] presetItems;
+    private readonly ToolStripMenuItem presets = new("切换预设");
+    private readonly List<(Guid Id, ToolStripMenuItem Item)> presetItems = [];
     private Preferences settings;
     private SettingsForm? form;
     private bool savedEnabled, corruptConfig, conflictChecked, conflictPresent, exiting, disposed;
@@ -52,10 +53,7 @@ internal sealed class TrayContext : ApplicationContext
         io = new(windows, log);
         polling = new(io, log, settings);
         menu.Items.Add("打开设置", null, (_, _) => OpenSettings());
-        var presets = new ToolStripMenuItem("切换预设");
-        presetItems = Enumerable.Range(1, 3).Select(number => new ToolStripMenuItem(PresetSet.Name(number),
-            null, (_, _) => SelectPreset(number))).ToArray();
-        presets.DropDownItems.AddRange(presetItems);
+        RefreshPresetMenu();
         menu.Items.Add(presets);
         enable = new("启用映射", null, (_, _) => SetEnabled(true));
         pause = new("暂停映射", null, (_, _) => SetEnabled(false));
@@ -64,7 +62,7 @@ internal sealed class TrayContext : ApplicationContext
 
         icon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = AppIcon.Default,
             Text = "KindleController",
             ContextMenuStrip = menu,
             Visible = true
@@ -107,18 +105,32 @@ internal sealed class TrayContext : ApplicationContext
         UpdateStatus();
     }
 
-    private void SelectPreset(int number)
+    private void RefreshPresetMenu()
     {
-        if (number != settings.ActivePreset)
-            SaveSettings(settings with { ActivePreset = number }, savedEnabled);
+        foreach (var (_, item) in presetItems)
+            item.Dispose();
+        presetItems.Clear();
+        foreach (var preset in settings.Presets)
+        {
+            var item = new ToolStripMenuItem(preset.Name.Replace("&", "&&"), null, (_, _) => SelectPreset(preset.Id));
+            presetItems.Add((preset.Id, item));
+            presets.DropDownItems.Add(item);
+        }
+        presets.Enabled = presetItems.Count > 0;
     }
 
-    private bool Save(Preferences values, int number, MappingPreset preset) =>
+    private void SelectPreset(Guid id)
+    {
+        if (id != settings.ActivePreset)
+            SaveSettings(settings with { ActivePreset = id }, savedEnabled);
+    }
+
+    private bool Save(Preferences values) =>
         SaveSettings(values with
         {
             Enabled = settings.Enabled,
-            ActivePreset = settings.ActivePreset,
-            Presets = settings.Presets.With(number, preset)
+            ActivePreset = values.Presets.Any(preset => preset.Id == settings.ActivePreset)
+                ? settings.ActivePreset : null
         }, settings.Enabled);
 
     private bool SaveSettings(Preferences updated, bool persistEnabled)
@@ -132,8 +144,11 @@ internal sealed class TrayContext : ApplicationContext
             }
             file.Save(updated with { Enabled = persistEnabled });
             savedEnabled = persistEnabled;
+            bool presetsChanged = settings.Presets != updated.Presets;
             settings = updated;
             polling.Apply(updated);
+            if (presetsChanged)
+                RefreshPresetMenu();
             notice = null;
             nextStatusCheck = 0;
             UpdateStatus();
@@ -172,28 +187,32 @@ internal sealed class TrayContext : ApplicationContext
         }
 
         var status = snapshot.Status;
-        bool canMap = settings.Enabled && !snapshot.Failed;
-        enable.Enabled = !settings.Enabled && !snapshot.Failed;
-        pause.Enabled = settings.Enabled && !snapshot.Failed;
-        for (int i = 0; i < presetItems.Length; i++)
-            presetItems[i].Checked = i + 1 == settings.ActivePreset;
+        var active = settings.CurrentPreset;
+        bool canMap = settings.Enabled && active is not null && !snapshot.Failed;
+        enable.Enabled = active is not null && !settings.Enabled && !snapshot.Failed;
+        pause.Enabled = canMap;
+        foreach (var (id, item) in presetItems)
+            item.Checked = id == settings.ActivePreset;
+        string presetName = active?.Name ?? "未选择预设";
         string state = snapshot.Failed ? "映射异常" : status.Counting ? "正在计时，继续按住以退出" :
-            canMap ? "全局映射已启用" : "映射已暂停";
-        string tip = $"KindleController · {PresetSet.Name(settings.ActivePreset)} · {state}";
+            active is null ? "等待选择预设" : canMap ? "全局映射已启用" : "映射已暂停";
+        string tip = $"KindleController · {presetName} · {state}";
+        if (tip.Length > 63)
+            tip = $"KindleController · {state}";
         if (icon.Text != tip)
         {
             icon.Text = tip;
             icon.Icon = status.Counting ? SystemIcons.Information :
-                canMap ? SystemIcons.Application : SystemIcons.Warning;
+                canMap ? AppIcon.Default : SystemIcons.Warning;
         }
 
         form?.ShowStatus(
             settings.VibrationMode == VibrationMode.Triggers && status.TriggerConnected ? "已连接（扳机模式）" :
                 settings.VibrationMode == VibrationMode.Triggers && status.Slot.HasValue ? "已连接（扳机震动不可用）" :
                 status.Slot.HasValue ? $"已连接（编号 {status.Slot}）" : "未连接",
-            PresetSet.Name(settings.ActivePreset),
+            presetName,
             snapshot.Failed ? "异常停止，请重启程序" : status.Counting ? "正在计时，继续按住以退出" :
-                canMap ? "已启用" : "已暂停",
+                active is null ? "等待选择预设" : canMap ? "已启用" : "已暂停",
             enable.Enabled, pause.Enabled, snapshot.Failed ? "手柄处理异常，请查看本地日志。" :
                 notice ?? (conflictPresent ? "检测到其他手柄映射软件已启动，可能发生冲突。" : ""), snapshot);
     }

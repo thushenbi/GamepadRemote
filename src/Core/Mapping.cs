@@ -13,11 +13,15 @@ public readonly record struct Pad(Buttons Buttons, byte LT = 0, byte RT = 0,
 
 public enum Page { None, Previous, Next }
 
+[Flags]
+public enum ArrowKeys { None = 0, Left = 1, Up = 2, Right = 4, Down = 8 }
+
 public readonly record struct ShortcutAction(Shortcut Shortcut, Buttons VibrationTriggers);
 
 public readonly record struct Actions(Page Page = Page.None, Buttons PageVibrationTriggers = 0,
     bool Click = false, int X = 0, int Y = 0, int Wheel = 0,
-    bool Exit = false, bool Counting = false, IReadOnlyList<ShortcutAction>? Shortcuts = null);
+    bool Exit = false, bool Counting = false, IReadOnlyList<ShortcutAction>? Shortcuts = null,
+    ArrowKeys Arrows = ArrowKeys.None);
 
 public sealed class Mapping
 {
@@ -60,7 +64,7 @@ public sealed class Mapping
             return new(Counting: !exitFired);
         }
         exitStart = null;
-        if (!enabled || exitFired)
+        if (!enabled || exitFired || preferences.CurrentPreset is not { } preset)
         {
             wasMapping = false;
             return default;
@@ -91,7 +95,7 @@ public sealed class Mapping
         Buttons pageVibrationTriggers = 0;
         const Buttons triggers = Buttons.LT | Buttons.RT;
         List<ShortcutAction>? shortcuts = null;
-        foreach (var (button, binding) in preferences.CurrentPreset.Bindings)
+        foreach (var (button, binding) in preset.Bindings)
         {
             bool active = (((button & ExitButtons) == 0 ? down : pressed) & button) != 0;
             switch (binding.Action)
@@ -121,7 +125,8 @@ public sealed class Mapping
         if (page == Page.None)
             pageVibrationTriggers = 0;
 
-        if (preferences.ActivePreset != 1)
+        var leftMode = preset.EffectiveLeftStick;
+        if (leftMode == LeftStickMode.Disabled && !preset.UseReadingSticks)
             return new(page, pageVibrationTriggers, click, Shortcuts: shortcuts);
 
         var lx = Normalize(pad.LX);
@@ -139,17 +144,25 @@ public sealed class Mapping
             xRemainder = yRemainder = scrollRemainder = 0;
         }
 
+        ArrowKeys arrows = ArrowKeys.None;
         if (length <= leftDeadZone)
         {
             leftArmed = true;
             xRemainder = yRemainder = 0;
         }
-        else if (leftArmed)
+        else if (leftArmed && leftMode == LeftStickMode.Mouse)
         {
             var magnitude = Scale(length, leftDeadZone);
             var distance = magnitude * magnitude * preferences.MouseSpeed * elapsed;
             Accumulate(ref xRemainder, lx / length * distance);
             Accumulate(ref yRemainder, -ly / length * distance);
+        }
+        else if (leftArmed && leftMode == LeftStickMode.ArrowKeys)
+        {
+            if (Math.Abs(lx) > leftDeadZone)
+                arrows |= lx < 0 ? ArrowKeys.Left : ArrowKeys.Right;
+            if (Math.Abs(ly) > leftDeadZone)
+                arrows |= ly < 0 ? ArrowKeys.Down : ArrowKeys.Up;
         }
 
         if (Math.Abs(ry) <= rightDeadZone)
@@ -157,14 +170,14 @@ public sealed class Mapping
             rightArmed = true;
             scrollRemainder = 0;
         }
-        else if (rightArmed)
+        else if (rightArmed && preset.UseReadingSticks)
         {
             Accumulate(ref scrollRemainder, Math.Sign(ry) * Scale(Math.Abs(ry), rightDeadZone)
                 * preferences.ScrollSpeed * elapsed);
         }
 
         return new(page, pageVibrationTriggers, click, TakeWhole(ref xRemainder),
-            TakeWhole(ref yRemainder), TakeWhole(ref scrollRemainder), Shortcuts: shortcuts);
+            TakeWhole(ref yRemainder), TakeWhole(ref scrollRemainder), Shortcuts: shortcuts, Arrows: arrows);
     }
 
     public void Reset()

@@ -36,6 +36,8 @@ internal static class Tests
             ("扳机模式保留 XInput 键鼠映射并处理试震不可用", TriggerFallback),
             ("Windows 手柄读数转换保持按键和模拟量方向", WindowsGamepadReading),
             ("左摇杆死区、斜向、速度和回中", Pointer),
+            ("左摇杆方向键支持持续按住、斜向、换向和回中", LeftStickArrows),
+            ("左摇杆失焦、暂停、断线、切换预设和退出时松键", ReleaseLeftStickArrows),
             ("右摇杆方向、速度和回中", Wheel),
             ("L3 单击，长按不重复", Click),
             ("失焦只发送必要的一次震动清理", FocusLoss),
@@ -57,6 +59,7 @@ internal static class Tests
             ("Lightroom 四键独立触发并随前台应用切换", Lightroom),
             ("录入按键时全局暂停输出，关闭后等待松开", EditingBindings),
             ("切换预设、失焦和断开后等待按键松开", PresetRearm),
+            ("删除当前预设后停止输出，手动选择副本后恢复阅读映射", DeletedActivePreset),
             ("退出组合优先，独立绑定在松开时触发", BoundExitChord),
             ("组合键按下、反向释放与部分写入清理", ShortcutEvents),
             ("本机 x64 互操作结构大小与原生接口一致", NativeLayout)
@@ -338,6 +341,66 @@ internal static class Tests
         Equal(18, faster.X);
     }
 
+    private static Preferences ArrowPreset(Preferences settings) => settings with
+    {
+        Presets = settings.Presets.SetItem(0, settings.Presets[0] with { LeftStick = LeftStickMode.ArrowKeys })
+    };
+
+    private static void LeftStickArrows()
+    {
+        var sim = new Simulation { Settings = ArrowPreset(Defaults) };
+        sim.Step();
+        sim.Step(new(0, LX: 3000, LY: -3000));
+        Equal(ArrowKeys.None, sim.Io.Arrows);
+        sim.Step(new(0, LX: 24000, LY: 24000));
+        Equal(ArrowKeys.Right | ArrowKeys.Up, sim.Io.Arrows);
+        sim.Step(new(0, LX: 24000, LY: 24000), 500);
+        Equal(ArrowKeys.Right | ArrowKeys.Up, sim.Io.Arrows);
+        sim.Step(new(0, LX: -24000, LY: -24000));
+        Equal(ArrowKeys.Left | ArrowKeys.Down, sim.Io.Arrows);
+        sim.Step();
+        Equal(ArrowKeys.None, sim.Io.Arrows);
+        Equal(0, sim.Io.Inputs.Count);
+
+        var map = new Mapping();
+        var preset = Defaults.Presets[2] with { LeftStick = LeftStickMode.Mouse };
+        var mouse = Defaults with { Presets = [preset], ActivePreset = preset.Id };
+        map.Step(default, true, true, 0, mouse);
+        var movement = map.Step(new(0, LX: -32768, LY: -32768, RY: 32767), true, true, 40, mouse);
+        True(movement.X < 0 && movement.Y > 0 && movement.Arrows == ArrowKeys.None && movement.Wheel == 0);
+    }
+
+    private static void ReleaseLeftStickArrows()
+    {
+        var right = new Pad(0, LX: 32767);
+        Action<Simulation>[] interruptions =
+        [
+            sim => { sim.Io.Focus = new(2, 6, 2); sim.Step(right); },
+            sim => { sim.Settings = sim.Settings with { Enabled = false }; sim.Step(right); sim.Settings = ArrowPreset(Defaults); },
+            sim => sim.Step(null),
+            sim => sim.Step(right, suspended: true),
+            sim => sim.Step(right, editingBindings: true),
+            sim => sim.Step(right with { Buttons = Chord }),
+            sim => { sim.Settings = Defaults with { ActivePreset = Defaults.Presets[1].Id }; sim.Step(right); sim.Settings = ArrowPreset(Defaults); }
+        ];
+        foreach (var interrupt in interruptions)
+        {
+            var sim = new Simulation { Settings = ArrowPreset(Defaults) };
+            sim.Step();
+            sim.Step(right);
+            Equal(ArrowKeys.Right, sim.Io.Arrows);
+            interrupt(sim);
+            Equal(ArrowKeys.None, sim.Io.Arrows);
+            sim.Step(right, 500);
+            Equal(ArrowKeys.None, sim.Io.Arrows);
+            sim.Step();
+            sim.Step(right);
+            Equal(ArrowKeys.Right, sim.Io.Arrows);
+            sim.Loop.Stop();
+            Equal(ArrowKeys.None, sim.Io.Arrows);
+        }
+    }
+
     private static void Wheel()
     {
         static int Counts(short amplitude, int speed)
@@ -566,30 +629,43 @@ internal static class Tests
         {
             var file = new PreferencesFile(path);
             Equal(Defaults, file.Load());
-            var custom = Defaults.Presets.Custom with
+            var custom = Defaults.Presets[2] with
             {
-                Bindings = Defaults.Presets.Custom.Bindings
+                LeftStick = LeftStickMode.ArrowKeys,
+                Bindings = Defaults.Presets[2].Bindings
                     .Add(Buttons.Y, new(BindingAction.Keyboard, new(0x5A, Modifiers.Control)))
             };
-            var updated = Defaults with { MouseSpeed = 1600, Enabled = false, ActivePreset = 2,
+            var updated = Defaults with { MouseSpeed = 1600, Enabled = false, ActivePreset = Defaults.Presets[1].Id,
                 VibrationMode = VibrationMode.Triggers,
-                Presets = Defaults.Presets.With(3, custom) };
+                Presets = Defaults.Presets.SetItem(2, custom) };
             file.Save(updated);
             var loaded = file.Load();
             Equal(1600, loaded.MouseSpeed);
             True(!loaded.Enabled);
-            Equal(2, loaded.ActivePreset);
+            Equal(updated.ActivePreset, loaded.ActivePreset);
             Equal(VibrationMode.Triggers, loaded.VibrationMode);
-            for (int number = 1; number <= 3; number++)
+            for (int index = 0; index < updated.Presets.Length; index++)
             {
-                var expected = updated.Presets.Get(number);
-                var actual = loaded.Presets.Get(number);
+                var expected = updated.Presets[index];
+                var actual = loaded.Presets[index];
+                Equal(expected.Id, actual.Id);
+                Equal(expected.Name, actual.Name);
+                Equal(expected.UseReadingSticks, actual.UseReadingSticks);
+                Equal(expected.EffectiveLeftStick, actual.EffectiveLeftStick);
                 True(expected.Bindings.OrderBy(x => x.Key).SequenceEqual(actual.Bindings.OrderBy(x => x.Key)));
             }
             file.Save(Defaults);
-            Equal(1, file.Load().ActivePreset);
+            Equal(Defaults.ActivePreset, file.Load().ActivePreset);
+            file.Save(Defaults with { ActivePreset = null, Presets = [] });
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var empty = file.Load();
+                True(empty.Presets.IsEmpty && empty.ActivePreset is null && empty.CurrentPreset is null);
+                file.Save(empty);
+            }
             foreach (string broken in new[] { "not JSON", "null", """{"RightDeadZone":101}""",
                 """{"ActivePreset":4}""", """{"VibrationMode":2}""", """{"Presets":null}""",
+                """{"Presets":[]}""",
                 """{"Presets":{"Kindle":{"Bindings":null}}}""" })
             {
                 File.WriteAllText(path, broken);
@@ -608,7 +684,7 @@ internal static class Tests
         }
     }
 
-    private static readonly Preferences LightroomSettings = Defaults with { ActivePreset = 2 };
+    private static readonly Preferences LightroomSettings = Defaults with { ActivePreset = Defaults.Presets[1].Id };
 
     private static void MigrateConfiguration()
     {
@@ -621,14 +697,14 @@ internal static class Tests
                 """);
             var file = new PreferencesFile(path);
             var migrated = file.Load();
-            Equal(1, migrated.ActivePreset);
+            Equal(Defaults.ActivePreset, migrated.ActivePreset);
             Equal(1300, migrated.MouseSpeed);
             Equal(33, migrated.VibrationPercent);
             Equal(VibrationMode.Grips, migrated.VibrationMode);
             True(!migrated.Enabled);
-            Equal(PresetSet.Defaults.Kindle.Bindings, migrated.CurrentPreset.Bindings);
-            Equal(PresetSet.Defaults.Lightroom, migrated.Presets.Lightroom);
-            Equal(PresetSet.Defaults.Custom, migrated.Presets.Custom);
+            True(Defaults.Presets[0].Bindings.OrderBy(x => x.Key)
+                .SequenceEqual(migrated.CurrentPreset!.Bindings.OrderBy(x => x.Key)));
+            True(migrated.Presets.Select(preset => preset.Id).SequenceEqual(Defaults.Presets.Select(preset => preset.Id)));
 
             File.WriteAllText(path, """
                 {"ActivePreset":3,"MouseSpeed":1200,"Presets":{
@@ -638,12 +714,13 @@ internal static class Tests
                 }}
                 """);
             migrated = file.Load();
-            Equal(3, migrated.ActivePreset);
+            Equal<Guid?>(Defaults.Presets[2].Id, migrated.ActivePreset);
             Equal(1200, migrated.MouseSpeed);
-            Equal(BindingAction.NextPage, migrated.Presets.Kindle.Bindings[Buttons.A].Action);
-            Equal(Binding.Key(0x30), migrated.Presets.Lightroom.Bindings[Buttons.B]);
+            Equal(BindingAction.NextPage, migrated.Presets[0].Bindings[Buttons.A].Action);
+            Equal(Binding.Key(0x30), migrated.Presets[1].Bindings[Buttons.B]);
+            True(migrated.Presets[0].UseReadingSticks && !migrated.Presets[2].UseReadingSticks);
             var expected = new Shortcut(0x5A, Modifiers.Control);
-            Equal(expected, migrated.CurrentPreset.Bindings[Buttons.X].Shortcut);
+            Equal(expected, migrated.CurrentPreset!.Bindings[Buttons.X].Shortcut);
             var sim = new Simulation { Settings = migrated };
             sim.Step();
             sim.Step(new(Buttons.X));
@@ -651,9 +728,9 @@ internal static class Tests
             file.Save(migrated);
             using var saved = JsonDocument.Parse(File.ReadAllText(path));
             True(!saved.RootElement.TryGetProperty("Target", out _));
-            foreach (var entry in saved.RootElement.GetProperty("Presets").EnumerateObject())
-                True(!entry.Value.TryGetProperty("Target", out _));
-            Equal(expected, file.Load().CurrentPreset.Bindings[Buttons.X].Shortcut);
+            foreach (var entry in saved.RootElement.GetProperty("Presets").EnumerateArray())
+                True(!entry.TryGetProperty("Target", out _));
+            Equal(expected, file.Load().CurrentPreset!.Bindings[Buttons.X].Shortcut);
         }
         finally
         {
@@ -729,17 +806,48 @@ internal static class Tests
         Equal(2, sim.Io.Shortcuts.Count);
     }
 
+    private static void DeletedActivePreset()
+    {
+        var source = Defaults.Presets[0];
+        var copy = source with
+        {
+            Id = Guid.NewGuid(), Name = "阅读副本", Bindings = source.Bindings.SetItem(Buttons.X, Binding.Key(0x5A))
+        };
+        True(!source.Bindings.ContainsKey(Buttons.X));
+        var sim = new Simulation();
+        sim.Step();
+        var held = new Pad(Buttons.X, RT: 200, LX: 32767, RY: 32767);
+        sim.Step(held);
+        True(sim.Io.Motors[^1].Strength > 0);
+        int outputs = sim.Io.Inputs.Count;
+        sim.Settings = Defaults with { Presets = Defaults.Presets.RemoveAt(0).Add(copy), ActivePreset = null };
+        sim.Step(held, 1);
+        Equal((ushort)0, sim.Io.Motors[^1].Strength);
+        sim.Settings = sim.Settings with { ActivePreset = copy.Id };
+        sim.Step(held);
+        sim.Step(held, 40);
+        Equal(outputs, sim.Io.Inputs.Count);
+        Equal(0, sim.Io.Shortcuts.Count);
+        sim.Step();
+        for (int index = 0; index < 8; index++)
+            sim.Step(held, 40);
+        True(sim.Io.Inputs.Skip(outputs).Contains(InputKind.Next));
+        True(sim.Io.Inputs.Skip(outputs).Contains(InputKind.Move));
+        True(sim.Io.Inputs.Skip(outputs).Contains(InputKind.Wheel));
+        Equal(new Shortcut(0x5A), sim.Io.Shortcuts.Single());
+    }
+
     private static void BoundExitChord()
     {
         var settings = LightroomSettings;
-        var preset = settings.CurrentPreset;
+        var preset = settings.CurrentPreset!;
         var binding = new Binding(BindingAction.Keyboard, new(0x5A, Modifiers.Control));
         preset = preset with
         {
             Bindings = preset.Bindings.Add(Buttons.LB, binding).Add(Buttons.RB, binding)
                 .Add(Buttons.Menu, binding).Add(Buttons.X, binding)
         };
-        var sim = new Simulation { Settings = settings with { Presets = settings.Presets.With(2, preset) } };
+        var sim = new Simulation { Settings = settings with { Presets = settings.Presets.SetItem(1, preset) } };
         sim.Step();
         sim.Step(new(Buttons.LB));
         Equal(0, sim.Io.Shortcuts.Count);
@@ -839,6 +947,7 @@ internal static class Tests
         internal readonly List<Shortcut> Shortcuts = [];
         internal readonly List<(int Slot, ushort Strength)> Motors = [];
         internal bool StillCurrent = true, InputReady = true, SendSuccessful = true;
+        internal ArrowKeys Arrows;
         internal Shortcut? FailedShortcut;
         internal SimulatedTriggerController? TriggerController;
         internal int Reads;
@@ -855,6 +964,11 @@ internal static class Tests
         }
 
         public bool ReleasePendingInput() => InputReady;
+        public bool SetArrowKeys(ArrowKeys arrows)
+        {
+            Arrows = arrows;
+            return true;
+        }
         public bool SendShortcut(Shortcut shortcut)
         {
             Shortcuts.Add(shortcut);

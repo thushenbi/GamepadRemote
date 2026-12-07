@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using KindleController.Core;
+using Binding = KindleController.Core.Binding;
 
 namespace KindleController;
 
@@ -23,13 +25,13 @@ internal sealed class SettingsForm : Form
     private VibrationMode SelectedVibrationMode =>
         vibrationMode.SelectedIndex == 1 ? VibrationMode.Triggers : VibrationMode.Grips;
 
-    public SettingsForm(Preferences settings, Func<Preferences, int, MappingPreset, bool> save,
+    public SettingsForm(Preferences settings, Func<Preferences, bool> save,
         Action<bool> setEnabled, Action<bool> setEditingBindings, Action<bool> setPreviewAvailable,
         Func<int, VibrationEffect, bool> preview, Action exit)
     {
         this.preview = preview;
         Text = "KindleController 设置";
-        Icon = SystemIcons.Application;
+        Icon = AppIcon.Default;
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -58,29 +60,78 @@ internal sealed class SettingsForm : Form
         {
             DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, AccessibleName = "编辑预设"
         };
-        for (int number = 1; number <= 3; number++)
-            presetPicker.Items.Add(PresetSet.Name(number));
-        presetPicker.SelectedIndex = settings.ActivePreset - 1;
-        int SelectedPreset() => presetPicker.SelectedIndex + 1;
-        var presetControls = ButtonRow();
-        presetControls.Controls.Add(presetPicker);
-        presetControls.Controls.Add(MakeButton("编辑按键…", () =>
+        activePreset.MaximumSize = new Size(460, 0);
+        var saved = StatusLabel();
+
+        void RefreshPresets(int selectedIndex)
         {
-            int number = SelectedPreset();
-            var preset = drafts.Get(number);
-            using var editor = new BindingsForm(number, preset.Bindings);
+            presetPicker.Items.Clear();
+            foreach (var preset in drafts)
+                presetPicker.Items.Add(preset.Name);
+            presetPicker.SelectedIndex = selectedIndex;
+        }
+
+        void SaveDraft(ImmutableArray<MappingPreset> updated, int selectedIndex)
+        {
+            drafts = updated;
+            RefreshPresets(selectedIndex);
+            saved.Text = "有未保存的预设改动。";
+        }
+
+        var add = MakeButton("新建空白…", () =>
+        {
+            if (PresetNameForm.Read(this, "新建空白预设", "") is { } name)
+                SaveDraft(drafts.Add(new(Guid.NewGuid(), name,
+                    ImmutableDictionary<Buttons, Binding>.Empty)), drafts.Length);
+        });
+        var copy = MakeButton("复制…", () =>
+        {
+            var preset = drafts[presetPicker.SelectedIndex];
+            if (PresetNameForm.Read(this, "复制预设", preset.Name + " 副本") is { } name)
+                SaveDraft(drafts.Add(preset with { Id = Guid.NewGuid(), Name = name }), drafts.Length);
+        });
+        var rename = MakeButton("改名…", () =>
+        {
+            int index = presetPicker.SelectedIndex;
+            var preset = drafts[index];
+            if (PresetNameForm.Read(this, "修改预设名称", preset.Name) is { } name && name != preset.Name)
+                SaveDraft(drafts.SetItem(index, preset with { Name = name }), index);
+        });
+        var delete = MakeButton("删除", () =>
+        {
+            int index = presetPicker.SelectedIndex;
+            SaveDraft(drafts.RemoveAt(index), Math.Min(index, drafts.Length - 2));
+        });
+        var edit = MakeButton("编辑按键…", () =>
+        {
+            int index = presetPicker.SelectedIndex;
+            var preset = drafts[index];
+            using var editor = new BindingsForm(preset);
             setEditingBindings(true);
             try
             {
                 if (editor.ShowDialog(this) == DialogResult.OK)
-                    drafts = drafts.With(number, preset with { Bindings = editor.Bindings });
+                {
+                    var leftStick = editor.LeftStick == preset.EffectiveLeftStick ? preset.LeftStick : editor.LeftStick;
+                    SaveDraft(drafts.SetItem(index, preset with { Bindings = editor.Bindings, LeftStick = leftStick }), index);
+                }
             }
             finally
             {
                 setEditingBindings(false);
             }
-        }));
-        AddRow("编辑预设", presetControls);
+        });
+        void UpdatePresetButtons() => copy.Enabled = rename.Enabled = delete.Enabled = edit.Enabled =
+            presetPicker.SelectedIndex >= 0;
+        presetPicker.SelectedIndexChanged += (_, _) => UpdatePresetButtons();
+        int initialIndex = settings.CurrentPreset is { } current ? drafts.IndexOf(current) : drafts.IsEmpty ? -1 : 0;
+        RefreshPresets(initialIndex);
+        UpdatePresetButtons();
+
+        AddRow("管理预设", presetPicker);
+        var presetButtons = ButtonRow();
+        presetButtons.Controls.AddRange([add, copy, rename, delete, edit]);
+        AddRow("", presetButtons);
 
         vibrationMode = new ComboBox
         {
@@ -109,22 +160,20 @@ internal sealed class SettingsForm : Form
         scroll = Number("滚动满幅速度（格/秒）", 1, 20, settings.ScrollSpeed);
         right = Number("右摇杆死区（%）", 5, 60, settings.RightDeadZone);
         trigger = Number("扳机触发阈值（0–255）", 32, 250, settings.TriggerThreshold);
-        var saved = StatusLabel();
         var buttons = ButtonRow();
         enable = MakeButton("启用映射", () => setEnabled(true));
         pause = MakeButton("暂停映射", () => setEnabled(false));
         buttons.Controls.AddRange([enable, pause, MakeButton("保存设置", () =>
         {
-            int number = SelectedPreset();
-            saved.Text = "";
             if (save(new Preferences
             {
                 VibrationMode = SelectedVibrationMode, VibrationPercent = (int)vibration.Value,
                 VibrationMilliseconds = (int)duration.Value,
                 MouseSpeed = (int)mouse.Value, LeftDeadZone = (int)left.Value, ScrollSpeed = (int)scroll.Value,
-                RightDeadZone = (int)right.Value, TriggerThreshold = (int)trigger.Value
-            }, number, drafts.Get(number)))
-                saved.Text = $"预设 {number} 已保存。";
+                RightDeadZone = (int)right.Value, TriggerThreshold = (int)trigger.Value,
+                Presets = drafts
+            }))
+                saved.Text = "设置已保存。";
         }), MakeButton("最小化到托盘", Hide), MakeButton("退出程序", exit)]);
         AddWide(buttons);
         AddWide(saved);
@@ -235,5 +284,47 @@ internal sealed class SettingsForm : Form
         var button = new Button { Text = text, AutoSize = true, Padding = new Padding(4, 0, 4, 0) };
         button.Click += (_, _) => action();
         return button;
+    }
+}
+
+internal sealed class PresetNameForm : Form
+{
+    private readonly TextBox name = new() { Width = 260, MaxLength = 40, AccessibleName = "预设名称" };
+
+    private PresetNameForm(string title, string initialName)
+    {
+        Text = title;
+        Icon = AppIcon.Default;
+        StartPosition = FormStartPosition.CenterParent;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        var content = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
+            Padding = new Padding(12), Dock = DockStyle.Fill
+        };
+        name.Text = initialName;
+        var ok = new Button { Text = "确定", AutoSize = true, DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
+        var buttons = new FlowLayoutPanel { AutoSize = true };
+        buttons.Controls.AddRange([ok, cancel]);
+        content.Controls.AddRange([new Label { Text = "预设名称", AutoSize = true }, name, buttons]);
+        Controls.Add(content);
+        AcceptButton = ok;
+        CancelButton = cancel;
+        void ValidateName() => ok.Enabled = !string.IsNullOrWhiteSpace(name.Text) &&
+            name.Text.Trim().Length <= name.MaxLength && !name.Text.Any(char.IsControl);
+        name.TextChanged += (_, _) => ValidateName();
+        Shown += (_, _) => { name.Focus(); name.SelectAll(); };
+        ValidateName();
+    }
+
+    public static string? Read(Form owner, string title, string initialName)
+    {
+        using var dialog = new PresetNameForm(title, initialName);
+        return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.name.Text.Trim() : null;
     }
 }
