@@ -17,6 +17,8 @@ internal static class Tests
             return Probe();
         if (args is ["--preset-ui"])
             return PresetUiSmoke.Run();
+        if (args is ["--snapshot-ui", var outDir])
+            return PresetUiSmoke.Snapshot(outDir);
         if (args is ["--foreground-ui"])
             return ForegroundUiSmoke.Run();
         if (args is ["--key-receiver", var title])
@@ -34,6 +36,8 @@ internal static class Tests
             ("更换设备或模式后只清理原马达并等待新按键", TriggerDeviceSwitch),
             ("试震使用临时参数且不会发送键鼠输入", PreviewVibration),
             ("扳机模式保留 XInput 键鼠映射并处理试震不可用", TriggerFallback),
+            ("任意键支持 8 种震动模式及跟随全局左右侧映射", PerButtonVibrationModes),
+            ("单键独立强度与时长可覆盖全局并持久化", PerButtonCustomStrengthAndDuration),
             ("Windows 手柄读数转换保持按键和模拟量方向", WindowsGamepadReading),
             ("左摇杆死区、斜向、速度和回中", Pointer),
             ("左摇杆方向键支持持续按住、斜向、换向和回中", LeftStickArrows),
@@ -151,13 +155,13 @@ internal static class Tests
             var sim = new Simulation { Settings = settings };
             sim.Step();
             sim.Step(pad);
-            Equal((0, (ushort)9830), sim.Io.Motors.Single());
+            Equal((0, (ushort)9830, (ushort)9830), sim.Io.Motors.Single());
             sim.Step(pad, 59);
             Equal(1, sim.Io.Motors.Count);
             sim.Step(pad, 1);
             sim.Step(pad, 1000);
             Equal(2, sim.Io.Motors.Count);
-            Equal((0, (ushort)0), sim.Io.Motors[1]);
+            Equal((0, (ushort)0, (ushort)0), sim.Io.Motors[1]);
         }
     }
 
@@ -199,7 +203,7 @@ internal static class Tests
         sim.Step(new Pad(), 59);
         Equal(2, sim.Io.Motors.Count);
         sim.Step(new Pad(), 1);
-        Equal((ushort)0, sim.Io.Motors.Last().Strength);
+        Equal(((ushort)0, (ushort)0), (sim.Io.Motors.Last().Left, sim.Io.Motors.Last().Right));
     }
 
     private static void TriggerOnlyVibration()
@@ -211,16 +215,16 @@ internal static class Tests
             sim.Io.TriggerController = device;
             sim.Step();
             sim.Step(new(0, LT: 200));
-            Equal(((ushort)9830, (ushort)0), device.Motors.Single());
+            Equal(new RumbleState(LeftTrigger: 9830), device.Motors.Single());
             sim.Step(new Pad());
             sim.Step(new(0, RT: 200));
-            Equal(((ushort)0, (ushort)9830), device.Motors.Last());
+            Equal(new RumbleState(RightTrigger: 9830), device.Motors.Last());
             sim.Step(new(0, RT: 200), 59);
             Equal(2, device.Motors.Count);
             sim.Step(new(0, RT: 200), 1);
             sim.Step(new(0, RT: 200), 100);
             Equal(3, device.Motors.Count);
-            Equal(((ushort)0, (ushort)0), device.Motors.Last());
+            Equal(RumbleState.Zero, device.Motors.Last());
 
             sim.Step(new Pad());
             sim.Io.SendSuccessful = false;
@@ -239,7 +243,7 @@ internal static class Tests
         shortcuts.Io.FailedShortcut = new Shortcut(0x25);
         shortcuts.Step();
         shortcuts.Step(new(0, LT: 200, RT: 200));
-        Equal(((ushort)0, (ushort)9830), controller.Motors.Single());
+        Equal(new RumbleState(RightTrigger: 9830), controller.Motors.Single());
     }
 
     private static void TriggerDeviceSwitch()
@@ -252,20 +256,20 @@ internal static class Tests
         var replacement = new SimulatedTriggerController();
         sim.Io.TriggerController = replacement;
         sim.Step(new(0, RT: 200));
-        Equal(((ushort)0, (ushort)0), original.Motors.Last());
+        Equal(RumbleState.Zero, original.Motors.Last());
         Equal(0, replacement.Motors.Count);
         Equal(1, sim.Io.Inputs.Count);
         sim.Step(new Pad());
         sim.Step(new(0, LT: 200));
-        Equal(((ushort)9830, (ushort)0), replacement.Motors.Single());
+        Equal(new RumbleState(LeftTrigger: 9830), replacement.Motors.Single());
 
         sim.Settings = Defaults;
         sim.Step(new(0, LT: 200));
-        Equal(((ushort)0, (ushort)0), replacement.Motors.Last());
+        Equal(RumbleState.Zero, replacement.Motors.Last());
         Equal(0, sim.Io.Motors.Count);
         sim.Step(new Pad());
         sim.Step(new(0, LT: 200));
-        Equal((0, (ushort)9830), sim.Io.Motors.Single());
+        Equal((0, (ushort)9830, (ushort)9830), sim.Io.Motors.Single());
     }
 
     private static void PreviewVibration()
@@ -274,25 +278,25 @@ internal static class Tests
         var device = new SimulatedTriggerController();
         sim.Io.TriggerController = device;
         sim.Io.Focus = null;
-        var preview = new VibrationEffect(VibrationMode.Triggers, Buttons.RT, 30, 35);
+        var preview = new VibrationEffect(VibrationTarget.RightTrigger, 30, 35);
         var status = sim.Step(new(Buttons.A), allowPreview: true, preview: preview);
         Equal(PreviewResult.Started, status.Preview);
-        Equal(((ushort)0, (ushort)19660), device.Motors.Single());
+        Equal(new RumbleState(RightTrigger: 19660), device.Motors.Single());
         sim.Step(new Pad(), 34, allowPreview: true);
         Equal(1, device.Motors.Count);
         sim.Step(new Pad(), 1, allowPreview: true);
-        Equal(((ushort)0, (ushort)0), device.Motors.Last());
+        Equal(RumbleState.Zero, device.Motors.Last());
         Equal(PreviewResult.ZeroStrength,
             sim.Step(new Pad(), allowPreview: true, preview: preview with { Percent = 0 }).Preview);
         Equal(2, device.Motors.Count);
-        sim.Step(new Pad(), allowPreview: true, preview: preview with { Triggers = Buttons.LT });
-        Equal(((ushort)19660, (ushort)0), device.Motors.Last());
+        sim.Step(new Pad(), allowPreview: true, preview: preview with { Target = VibrationTarget.LeftTrigger });
+        Equal(new RumbleState(LeftTrigger: 19660), device.Motors.Last());
         sim.Step(new Pad(), 1);
-        Equal(((ushort)0, (ushort)0), device.Motors.Last());
-        sim.Step(new Pad(), allowPreview: true, preview: preview with { Mode = VibrationMode.Grips });
-        Equal((0, (ushort)19660), sim.Io.Motors.Single());
+        Equal(RumbleState.Zero, device.Motors.Last());
+        sim.Step(new Pad(), allowPreview: true, preview: preview with { Target = VibrationTarget.BothGrips });
+        Equal((0, (ushort)19660, (ushort)19660), sim.Io.Motors.Single());
         sim.Step(new Pad(), 1, suspended: true, allowPreview: true);
-        Equal((0, (ushort)0), sim.Io.Motors.Last());
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
         Equal(0, sim.Io.Inputs.Count);
         Equal(0, sim.Io.Shortcuts.Count);
     }
@@ -305,13 +309,102 @@ internal static class Tests
         Equal(InputKind.Next, sim.Io.Inputs.Single());
         Equal(0, sim.Io.Motors.Count);
         sim.Io.Focus = null;
-        var preview = new VibrationEffect(VibrationMode.Triggers, Buttons.LT, 15, 60);
+        var preview = new VibrationEffect(VibrationTarget.LeftTrigger, 15, 60);
         Equal(PreviewResult.NoController, sim.Step(new Pad(), allowPreview: true, preview: preview).Preview);
 
         var device = new SimulatedTriggerController { CanVibrate = false };
         sim.Io.TriggerController = device;
         Equal(PreviewResult.Failed, sim.Step(new Pad(), allowPreview: true, preview: preview).Preview);
         Equal(0, sim.Io.Motors.Count);
+    }
+
+    private static void PerButtonVibrationModes()
+    {
+        var preset = new MappingPreset(Guid.NewGuid(), "逐键震动",
+            System.Collections.Immutable.ImmutableDictionary<Buttons, Binding>.Empty
+            .Add(Buttons.A, Binding.Key(0x41, new(VibrationTarget.LeftGrip)))
+            .Add(Buttons.B, Binding.Key(0x42, new(VibrationTarget.RightGrip)))
+            .Add(Buttons.X, Binding.Key(0x58, new(VibrationTarget.BothTriggers)))
+            .Add(Buttons.Y, Binding.Key(0x59, new(VibrationTarget.FollowGlobal)))
+            .Add(Buttons.Left, Binding.Key(0x25, new(VibrationTarget.FollowGlobal)))
+            .Add(Buttons.L3, new(BindingAction.LeftClick, default, new(VibrationTarget.BothGrips))));
+
+        var settings = Defaults with { Presets = [preset], ActivePreset = preset.Id, VibrationMode = VibrationMode.Triggers };
+        var sim = new Simulation { Settings = settings };
+        var device = new SimulatedTriggerController();
+        sim.Io.TriggerController = device;
+        sim.Step();
+
+        sim.Step(new(Buttons.A));
+        Equal(new RumbleState(LeftGrip: 9830), device.Motors.Last());
+        sim.Step();
+
+        sim.Step(new(Buttons.B));
+        Equal(new RumbleState(RightGrip: 9830), device.Motors.Last());
+        sim.Step();
+
+        sim.Step(new(Buttons.X));
+        Equal(new RumbleState(LeftTrigger: 9830, RightTrigger: 9830), device.Motors.Last());
+        sim.Step();
+
+        // Y is right-side -> FollowGlobal in Triggers mode resolves to RightTrigger
+        sim.Step(new(Buttons.Y));
+        Equal(new RumbleState(RightTrigger: 9830), device.Motors.Last());
+        sim.Step();
+
+        // D-Pad Left is left-side -> FollowGlobal in Triggers mode resolves to LeftTrigger
+        sim.Step(new(Buttons.Left));
+        Equal(new RumbleState(LeftTrigger: 9830), device.Motors.Last());
+        sim.Step();
+
+        // L3 LeftClick -> BothGrips
+        sim.Step(new(Buttons.L3));
+        Equal(new RumbleState(LeftGrip: 9830, RightGrip: 9830), device.Motors.Last());
+    }
+
+    private static void PerButtonCustomStrengthAndDuration()
+    {
+        var preset = new MappingPreset(Guid.NewGuid(), "自定义强度",
+            System.Collections.Immutable.ImmutableDictionary<Buttons, Binding>.Empty
+            .Add(Buttons.A, Binding.Key(0x41, new(VibrationTarget.RightGrip, Percent: 50, Milliseconds: 120)))
+            .Add(Buttons.B, Binding.Key(0x42, new(VibrationTarget.LeftGrip))));
+
+        var settings = Defaults with
+        {
+            Presets = [preset], ActivePreset = preset.Id,
+            VibrationMode = VibrationMode.Grips, VibrationPercent = 20, VibrationMilliseconds = 40
+        };
+        var sim = new Simulation { Settings = settings };
+        sim.Step();
+
+        // A uses custom 50% (32768) for 120ms
+        sim.Step(new(Buttons.A));
+        Equal((0, (ushort)0, (ushort)32768), sim.Io.Motors.Last());
+        sim.Step(new Pad(), 119);
+        Equal(1, sim.Io.Motors.Count);
+        sim.Step(new Pad(), 1);
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
+
+        // B follows global 20% (13107) for 40ms
+        sim.Step(new(Buttons.B));
+        Equal((0, (ushort)13107, (ushort)0), sim.Io.Motors.Last());
+        sim.Step(new Pad(), 40);
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
+
+        // Round-trip JSON persistence check
+        string path = Path.Combine(Path.GetTempPath(), $"kc-vib-{Guid.NewGuid():N}.json");
+        try
+        {
+            var file = new PreferencesFile(path);
+            file.Save(settings);
+            var loaded = file.Load();
+            Equal(new ButtonVibration(VibrationTarget.RightGrip, 50, 120), loaded.Presets[0].Bindings[Buttons.A].Vibration);
+            Equal(new ButtonVibration(VibrationTarget.LeftGrip, null, null), loaded.Presets[0].Bindings[Buttons.B].Vibration);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static void WindowsGamepadReading()
@@ -446,7 +539,7 @@ internal static class Tests
         sim.Step(new(0, RT: 200), 1000);
         Equal(1, sim.Io.Inputs.Count);
         Equal(2, sim.Io.Motors.Count);
-        Equal((ushort)0, sim.Io.Motors.Last().Strength);
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
     }
 
     private static void RecheckForeground()
@@ -480,7 +573,7 @@ internal static class Tests
         sim.Step(new(0, RT: 200));
         sim.Settings = Defaults with { Enabled = false };
         sim.Step(new(Buttons.L3));
-        Equal((ushort)0, sim.Io.Motors.Last().Strength);
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
         sim.Settings = Defaults;
         sim.Step(new(Buttons.B | Buttons.L3));
         Equal(1, sim.Io.Inputs.Count);
@@ -547,7 +640,7 @@ internal static class Tests
         Equal(reads, sim.Io.Reads);
         Equal(1, sim.Io.Inputs.Count);
         Equal(2, sim.Io.Motors.Count);
-        Equal((ushort)0, sim.Io.Motors.Last().Strength);
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
     }
 
     private static void Reconnect()
@@ -559,7 +652,7 @@ internal static class Tests
         sim.Io.Pads[2] = new Pad(Buttons.B);
         Equal<int?>(2, sim.Step(null).Slot);
         Equal(1, sim.Io.Inputs.Count);
-        Equal((0, (ushort)0), sim.Io.Motors.Last());
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
         Equal<int?>(2, sim.Step().Slot);
         sim.Io.Pads[2] = null;
         Equal<int?>(0, sim.Step(new(Buttons.B)).Slot);
@@ -577,7 +670,7 @@ internal static class Tests
         int reads = sim.Io.Reads;
         sim.Step(new(Buttons.B), suspended: true);
         Equal(reads, sim.Io.Reads);
-        Equal((ushort)0, sim.Io.Motors.Last().Strength);
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
         sim.Step(new(Buttons.B), 1000);
         Equal(1, sim.Io.Inputs.Count);
         sim.Step();
@@ -818,11 +911,11 @@ internal static class Tests
         sim.Step();
         var held = new Pad(Buttons.X, RT: 200, LX: 32767, RY: 32767);
         sim.Step(held);
-        True(sim.Io.Motors[^1].Strength > 0);
+        True(sim.Io.Motors[^1].Left > 0 && sim.Io.Motors[^1].Right > 0);
         int outputs = sim.Io.Inputs.Count;
         sim.Settings = Defaults with { Presets = Defaults.Presets.RemoveAt(0).Add(copy), ActivePreset = null };
         sim.Step(held, 1);
-        Equal((ushort)0, sim.Io.Motors[^1].Strength);
+        Equal((0, (ushort)0, (ushort)0), sim.Io.Motors[^1]);
         sim.Settings = sim.Settings with { ActivePreset = copy.Id };
         sim.Step(held);
         sim.Step(held, 40);
@@ -945,7 +1038,7 @@ internal static class Tests
         internal readonly Pad?[] Pads = [default(Pad), null, null, null];
         internal readonly List<InputKind> Inputs = [];
         internal readonly List<Shortcut> Shortcuts = [];
-        internal readonly List<(int Slot, ushort Strength)> Motors = [];
+        internal readonly List<(int Slot, ushort Left, ushort Right)> Motors = [];
         internal bool StillCurrent = true, InputReady = true, SendSuccessful = true;
         internal ArrowKeys Arrows;
         internal Shortcut? FailedShortcut;
@@ -974,9 +1067,9 @@ internal static class Tests
             Shortcuts.Add(shortcut);
             return SendSuccessful && shortcut != FailedShortcut;
         }
-        public bool SetVibration(int slot, ushort strength)
+        public bool SetVibration(int slot, ushort left, ushort right)
         {
-            Motors.Add((slot, strength));
+            Motors.Add((slot, left, right));
             return true;
         }
     }
@@ -985,12 +1078,12 @@ internal static class Tests
     {
         internal Pad? Input;
         internal bool CanVibrate = true;
-        internal readonly List<(ushort Left, ushort Right)> Motors = [];
+        internal readonly List<RumbleState> Motors = [];
 
         public Pad? Read() => Input;
-        public bool SetVibration(ushort left, ushort right)
+        public bool SetVibration(ushort leftGrip, ushort rightGrip, ushort leftTrigger, ushort rightTrigger)
         {
-            Motors.Add((left, right));
+            Motors.Add(new(leftGrip, rightGrip, leftTrigger, rightTrigger));
             return CanVibrate;
         }
     }

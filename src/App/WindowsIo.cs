@@ -135,9 +135,9 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
         return pendingRelease is null;
     }
 
-    public bool SetVibration(int slot, ushort strength)
+    public bool SetVibration(int slot, ushort left, ushort right)
     {
-        var vibration = new Native.Vibration { Left = strength, Right = strength };
+        var vibration = new Native.Vibration { Left = left, Right = right };
         uint result = Native.XInputSetState((uint)slot, ref vibration);
         if (result != 0)
             log.Limited($"XInputSetState 返回 {result}");

@@ -16,10 +16,13 @@ public enum Page { None, Previous, Next }
 [Flags]
 public enum ArrowKeys { None = 0, Left = 1, Up = 2, Right = 4, Down = 8 }
 
-public readonly record struct ShortcutAction(Shortcut Shortcut, Buttons VibrationTriggers);
+public readonly record struct VibrationRequest(Buttons Source, ButtonVibration Vibration);
 
-public readonly record struct Actions(Page Page = Page.None, Buttons PageVibrationTriggers = 0,
-    bool Click = false, int X = 0, int Y = 0, int Wheel = 0,
+public readonly record struct ShortcutAction(Shortcut Shortcut, Buttons Source, ButtonVibration Vibration);
+
+public readonly record struct Actions(Page Page = Page.None, IReadOnlyList<VibrationRequest>? PageVibrations = null,
+    bool Click = false, IReadOnlyList<VibrationRequest>? ClickVibrations = null,
+    int X = 0, int Y = 0, int Wheel = 0,
     bool Exit = false, bool Counting = false, IReadOnlyList<ShortcutAction>? Shortcuts = null,
     ArrowKeys Arrows = ArrowKeys.None);
 
@@ -92,29 +95,31 @@ public sealed class Mapping
         held = down;
 
         bool previous = false, next = false, click = false;
-        Buttons pageVibrationTriggers = 0;
-        const Buttons triggers = Buttons.LT | Buttons.RT;
+        List<VibrationRequest>? previousVibrations = null, nextVibrations = null, clickVibrations = null;
         List<ShortcutAction>? shortcuts = null;
         foreach (var (button, binding) in preset.Bindings)
         {
             bool active = (((button & ExitButtons) == 0 ? down : pressed) & button) != 0;
+            var vibration = binding.EffectiveVibration(button);
             switch (binding.Action)
             {
                 case BindingAction.PreviousPage:
                     previous |= active;
-                    if (active)
-                        pageVibrationTriggers |= button & triggers;
+                    if (active && vibration.Target != VibrationTarget.None)
+                        (previousVibrations ??= []).Add(new(button, vibration));
                     break;
                 case BindingAction.NextPage:
                     next |= active;
-                    if (active)
-                        pageVibrationTriggers |= button & triggers;
+                    if (active && vibration.Target != VibrationTarget.None)
+                        (nextVibrations ??= []).Add(new(button, vibration));
                     break;
                 case BindingAction.LeftClick when (pressed & button) != 0:
                     click = true;
+                    if (vibration.Target != VibrationTarget.None)
+                        (clickVibrations ??= []).Add(new(button, vibration));
                     break;
                 case BindingAction.Keyboard when (pressed & button) != 0:
-                    (shortcuts ??= []).Add(new(binding.Shortcut, button & triggers));
+                    (shortcuts ??= []).Add(new(binding.Shortcut, button, vibration));
                     break;
             }
         }
@@ -122,12 +127,16 @@ public sealed class Mapping
         if (!initializing && !pageBlocked && previous != next)
             page = previous ? Page.Previous : Page.Next;
         pageBlocked = previous || next;
-        if (page == Page.None)
-            pageVibrationTriggers = 0;
+        IReadOnlyList<VibrationRequest>? pageVibrations = page switch
+        {
+            Page.Previous => previousVibrations,
+            Page.Next => nextVibrations,
+            _ => null
+        };
 
         var leftMode = preset.EffectiveLeftStick;
         if (leftMode == LeftStickMode.Disabled && !preset.UseReadingSticks)
-            return new(page, pageVibrationTriggers, click, Shortcuts: shortcuts);
+            return new(page, pageVibrations, click, clickVibrations, Shortcuts: shortcuts);
 
         var lx = Normalize(pad.LX);
         var ly = Normalize(pad.LY);
@@ -176,7 +185,7 @@ public sealed class Mapping
                 * preferences.ScrollSpeed * elapsed);
         }
 
-        return new(page, pageVibrationTriggers, click, TakeWhole(ref xRemainder),
+        return new(page, pageVibrations, click, clickVibrations, TakeWhole(ref xRemainder),
             TakeWhole(ref yRemainder), TakeWhole(ref scrollRemainder), Shortcuts: shortcuts, Arrows: arrows);
     }
 

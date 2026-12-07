@@ -132,7 +132,7 @@ internal static class ForegroundUiSmoke
         public bool Send(InputKind kind, int x, int y) => throw new InvalidOperationException();
         public bool ReleasePendingInput() => io.ReleasePendingInput();
         public bool SetArrowKeys(ArrowKeys arrows) => io.SetArrowKeys(arrows);
-        public bool SetVibration(int slot, ushort strength) => true;
+        public bool SetVibration(int slot, ushort left, ushort right) => true;
         public ITriggerController? FindTriggerController() => null;
         public bool SendShortcut(Shortcut shortcut)
         {

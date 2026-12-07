@@ -176,14 +176,16 @@ internal sealed unsafe class GameInputGamepads(nint input) : IDisposable
             }
         }
 
-        public bool SetVibration(ushort left, ushort right)
+        public bool SetVibration(ushort leftGrip, ushort rightGrip, ushort leftTrigger, ushort rightTrigger)
         {
             if ((Status & (Connected | OutputEnabled)) != (Connected | OutputEnabled))
                 return false;
             Rumble rumble = new()
             {
-                LeftTrigger = left / (float)ushort.MaxValue,
-                RightTrigger = right / (float)ushort.MaxValue
+                LowFrequency = leftGrip / (float)ushort.MaxValue,
+                HighFrequency = rightGrip / (float)ushort.MaxValue,
+                LeftTrigger = leftTrigger / (float)ushort.MaxValue,
+                RightTrigger = rightTrigger / (float)ushort.MaxValue
             };
             ((delegate* unmanaged[Stdcall]<nint, Rumble*, void>)Slot(device, SetRumbleStateSlot))(device, &rumble);
             return true;

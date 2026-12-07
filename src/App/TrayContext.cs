@@ -91,7 +91,7 @@ internal sealed class TrayContext : ApplicationContext
     private void OpenSettings()
     {
         if (form is null || form.IsDisposed)
-            form = new SettingsForm(settings, Save, SetEnabled, polling.SetEditingBindings,
+            form = new SettingsForm(settings, Save, SelectPreset, SetEnabled, polling.SetEditingBindings,
                 polling.SetPreviewAvailable, polling.Preview, ExitThread);
         UpdateStatus();
         form.Show();
@@ -206,10 +206,13 @@ internal sealed class TrayContext : ApplicationContext
                 canMap ? AppIcon.Default : SystemIcons.Warning;
         }
 
+        bool needsTriggers = settings.CurrentPreset?.NeedsTriggerController(settings.VibrationMode)
+            ?? settings.VibrationMode == VibrationMode.Triggers;
         form?.ShowStatus(
-            settings.VibrationMode == VibrationMode.Triggers && status.TriggerConnected ? "已连接（扳机模式）" :
-                settings.VibrationMode == VibrationMode.Triggers && status.Slot.HasValue ? "已连接（扳机震动不可用）" :
+            needsTriggers && status.TriggerConnected ? "已连接（支持扳机马达）" :
+                needsTriggers && status.Slot.HasValue ? "已连接（仅握把马达可用）" :
                 status.Slot.HasValue ? $"已连接（编号 {status.Slot}）" : "未连接",
+            settings.ActivePreset,
             presetName,
             snapshot.Failed ? "异常停止，请重启程序" : status.Counting ? "正在计时，继续按住以退出" :
                 active is null ? "等待选择预设" : canMap ? "已启用" : "已暂停",

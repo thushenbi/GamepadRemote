@@ -13,6 +13,49 @@ internal static class PresetUiSmoke
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
 
+    public static int Snapshot(string outputDir)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Directory.CreateDirectory(outputDir);
+        var p0 = MappingPreset.Defaults[0];
+        var updated = p0 with
+        {
+            Bindings = p0.Bindings
+                .SetItem(Buttons.LT, new(BindingAction.PreviousPage, default, new(VibrationTarget.LeftTrigger, 20, 55)))
+                .SetItem(Buttons.RT, new(BindingAction.NextPage, default, new(VibrationTarget.RightTrigger, 20, 55)))
+                .SetItem(Buttons.A, new(BindingAction.NextPage, default, new(VibrationTarget.BothGrips)))
+                .SetItem(Buttons.B, new(BindingAction.PreviousPage, default, new(VibrationTarget.RightGrip, 30, 70)))
+                .SetItem(Buttons.L3, new(BindingAction.LeftClick, default, new(VibrationTarget.LeftGrip, 25, 45)))
+        };
+        var prefs = new Preferences { Presets = MappingPreset.Defaults.SetItem(0, updated) };
+        using var form = new SettingsForm(prefs, _ => true, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => true, () => { });
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-2000, -2000);
+        form.Show();
+        form.ShowStatus("已连接（支持扳机马达）", updated.Id, updated.Name, "已启用", false, true, "",
+            new Polling.Snapshot(new LoopStatus(0, false, false, false, true)));
+        Application.DoEvents();
+
+        void Capture(string fileName)
+        {
+            using var bmp = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+            bmp.Save(Path.Combine(outputDir, fileName), System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        form.SetViewModeForTest(CanvasViewMode.Mapping);
+        form.SelectButtonForTest(Buttons.LT);
+        Application.DoEvents();
+        Capture("real-app-mapping.png");
+
+        form.SetViewModeForTest(CanvasViewMode.Vibration);
+        form.SelectButtonForTest(Buttons.LT);
+        Application.DoEvents();
+        Capture("real-app-vibration.png");
+        return 0;
+    }
+
     public static int Run()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"KindleController.Presets.{Guid.NewGuid():N}");
@@ -39,27 +82,33 @@ internal static class PresetUiSmoke
                 picker.SelectedIndex = 2;
                 Require(!Descendants(settings).Any(control => control.Text is "选择窗口…" or "目标窗口状态"),
                     "设置页仍显示窗口关联");
-                InDialog<BindingsForm>(() => FindButton(settings, "编辑按键…").PerformClick(), editor =>
+                settings.SetViewModeForTest(CanvasViewMode.Vibration);
+                settings.SetViewModeForTest(CanvasViewMode.Mapping);
+                settings.SelectLeftStickForTest();
+                var stick = Find<ComboBox>(settings, control => control.AccessibleName == "左摇杆方向");
+                Require(stick.SelectedIndex == (int)LeftStickMode.Disabled, "空白预设已绑定左摇杆方向");
+                stick.SelectedIndex = (int)LeftStickMode.ArrowKeys;
+
+                settings.SelectButtonForTest(Buttons.X);
+                InDialog<ShortcutCapture>(() => FindButton(settings, "录入按键…").PerformClick(), capture =>
                 {
-                    var stick = Find<ComboBox>(editor, control => control.AccessibleName == "左摇杆方向");
-                    Require(stick.SelectedIndex == (int)LeftStickMode.Disabled, "空白预设已绑定左摇杆方向");
-                    stick.SelectedIndex = (int)LeftStickMode.ArrowKeys;
-                    var list = Find<ListView>(editor, _ => true);
-                    list.Items.Cast<ListViewItem>().Single(item => item.Text == "X").Selected = true;
-                    InDialog<ShortcutCapture>(() => FindButton(editor, "录入按键…").PerformClick(), capture =>
-                    {
-                        var key = Message.Create(capture.Handle, 0x100, (nint)Keys.Z, 0);
-                        Require(capture.PreFilterMessage(ref key), "录入窗口未接收按键");
-                        FindButton(capture, "确定").PerformClick();
-                    });
-                    FindButton(editor, "确定").PerformClick();
+                    var key = Message.Create(capture.Handle, 0x100, (nint)Keys.Z, 0);
+                    Require(capture.PreFilterMessage(ref key), "录入窗口未接收按键");
+                    FindButton(capture, "确定").PerformClick();
                 });
+                Find<Button>(settings, button => button.AccessibleName == "震动目标_右握把").PerformClick();
+                var customVib = Find<CheckBox>(settings, cb => cb.AccessibleName == "单独调节震动参数");
+                customVib.Checked = true;
+                Find<NumericUpDown>(settings, num => num.AccessibleName == "强度（%）").Value = 45;
+                Find<NumericUpDown>(settings, num => num.AccessibleName == "时长（ms）").Value = 95;
                 FindButton(settings, "保存设置").PerformClick();
 
                 var loaded = file.Load();
                 Require(loaded.ActivePreset == MappingPreset.Defaults[1].Id, "保存影响了当前预设");
                 Require(loaded.VibrationMode == VibrationMode.Triggers, "震动模式未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.X].Shortcut == new Shortcut(0x5A), "录入的按键未保存");
+                Require(loaded.Presets[2].Bindings[Buttons.X].Vibration == new ButtonVibration(VibrationTarget.RightGrip, 45, 95),
+                    "单键自定义震动未保存");
                 Require(loaded.Presets[2].EffectiveLeftStick == LeftStickMode.ArrowKeys, "左摇杆方向键未保存");
                 Require(loaded.Presets[0].EffectiveLeftStick == LeftStickMode.Mouse, "编辑其他预设时覆盖了鼠标映射");
                 Require(loaded.Presets[1].Bindings[Buttons.A].Shortcut == new Shortcut(0x31), "保存覆盖了另一套预设");
@@ -76,13 +125,12 @@ internal static class PresetUiSmoke
                     "重新启动未恢复震动模式");
                 var picker = Find<ComboBox>(settings, control => control.AccessibleName == "编辑预设");
                 picker.SelectedIndex = 2;
-                InDialog<BindingsForm>(() => FindButton(settings, "编辑按键…").PerformClick(), editor =>
-                {
-                    var stick = Find<ComboBox>(editor, control => control.AccessibleName == "左摇杆方向");
-                    Require(stick.SelectedIndex == (int)LeftStickMode.ArrowKeys, "重新启动未恢复左摇杆方向键");
-                    stick.SelectedIndex = (int)LeftStickMode.Mouse;
-                    FindButton(editor, "取消").PerformClick();
-                });
+                settings.SelectLeftStickForTest();
+                var stick = Find<ComboBox>(settings, control => control.AccessibleName == "左摇杆方向");
+                Require(stick.SelectedIndex == (int)LeftStickMode.ArrowKeys, "重新启动未恢复左摇杆方向键");
+                settings.SelectButtonForTest(Buttons.X);
+                Require(Find<CheckBox>(settings, cb => cb.AccessibleName == "单独调节震动参数").Checked,
+                    "重新启动未恢复单键自定义震动参数");
                 var save = FindButton(settings, "保存设置");
                 var delete = FindButton(settings, "删除");
                 EnterName(settings, "新建空白…", "新应用");
@@ -113,7 +161,7 @@ internal static class PresetUiSmoke
                 save.PerformClick();
                 Require(file.Load().ActivePreset is null && GetPresetItems(menu).All(item => !item.Checked),
                     "删除当前预设后自动选择了其他预设");
-                Require(Descendants(settings).Any(control => control.Text == "未选择预设"), "设置页未显示当前选择已清空");
+                Require(Descendants(settings).Any(control => control.Text == "当前预设：未选择预设"), "设置页未显示当前选择已清空");
                 GetPresetItems(menu)[^1].PerformClick();
                 Require(file.Load().ActivePreset == copy.Id, "无法手动选择副本");
                 while (picker.Items.Count > 0)
@@ -128,7 +176,7 @@ internal static class PresetUiSmoke
                 Require(GetPresetItems(menu).Length == 0 && file.Load().ActivePreset is null, "重启后空列表未保留");
                 menu.Items[0].PerformClick();
                 var settings = Application.OpenForms.OfType<SettingsForm>().Single();
-                Require(!FindButton(settings, "编辑按键…").Enabled, "没有预设时仍可打开按键编辑");
+                Require(!FindButton(settings, "删除").Enabled, "没有预设时仍可删除预设");
                 EnterName(settings, "新建空白…", "重新开始");
                 FindButton(settings, "保存设置").PerformClick();
                 Require(file.Load().ActivePreset is null && GetPresetItems(menu).Length == 1, "新建后自动启用预设");
@@ -136,6 +184,17 @@ internal static class PresetUiSmoke
                 var loaded = file.Load();
                 Require(loaded.ActivePreset == loaded.Presets.Single().Id && !loaded.Enabled,
                     "手动选择未保存或覆盖了暂停状态");
+            }
+            using (var reopened = new TrayContext(directory, new LocalLog(directory)))
+            {
+                var menu = GetMenu(reopened);
+                menu.Items[0].PerformClick();
+                var settings = Application.OpenForms.OfType<SettingsForm>().Single();
+                EnterName(settings, "新建空白…", "第二预设");
+                FindButton(settings, "设为当前使用").PerformClick();
+                var loaded = file.Load();
+                Require(loaded.ActivePreset == loaded.Presets[1].Id && GetPresetItems(menu)[1].Checked,
+                    "设置页一键切换当前预设未生效");
             }
             Console.WriteLine("通过  预设管理、托盘切换、按键录入、左摇杆设置、试震及重启恢复设置");
             return 0;
