@@ -75,7 +75,7 @@ public sealed class ControllerLoop(IControllerIo io)
     private ITriggerController? mappedTriggerController, vibratingTriggerController;
     private int? vibrationSlot;
     private double stopAt, nextProbe;
-    private bool stopped, previewing;
+    private bool stopped, previewing, hasOtherXInputSlots, lastUseTriggerInput;
 
     public LoopStatus Tick(Preferences settings, double now, bool suspended, bool editingBindings = false,
         bool allowPreview = false, VibrationEffect? preview = null)
@@ -129,9 +129,18 @@ public sealed class ControllerLoop(IControllerIo io)
             (!triggerPad.HasValue || !ReferenceEquals(vibratingTriggerController, triggerController)))
             StopVibration();
 
-        Pad? gripPad = ReadGrip(now, focus.HasValue || canPreview, canPreview && preview.HasValue);
-        bool useTriggerInput = triggerDevice is { SupportsBackgroundVibration: true, XInputSlot: var triggerSlot } &&
-            (triggerSlot is null || triggerSlot != slot);
+        bool hasBackgroundTriggerDevice = triggerDevice is { SupportsBackgroundVibration: true };
+        int? triggerSlot = hasBackgroundTriggerDevice ? triggerDevice!.XInputSlot : null;
+        bool checkOtherSlots = hasBackgroundTriggerDevice && triggerSlot is null;
+        Pad? gripPad = ReadGrip(now, focus.HasValue || canPreview, canPreview && preview.HasValue, checkOtherSlots);
+        // Wireless GameInput devices can omit the slot while XInput still provides live background readings.
+        bool useTriggerInput = hasBackgroundTriggerDevice &&
+            (triggerSlot is int index ? slot != index : slot is null || hasOtherXInputSlots);
+        if (useTriggerInput != lastUseTriggerInput)
+        {
+            ClearMapping();
+            lastUseTriggerInput = useTriggerInput;
+        }
         Pad? pad = useTriggerInput ? triggerPad : gripPad ?? triggerPad;
         var previewResult = canPreview && preview is { } request
             ? TryPreview(request, now, triggerPad.HasValue ? triggerController : null) : PreviewResult.None;
@@ -232,7 +241,7 @@ public sealed class ControllerLoop(IControllerIo io)
         return Status(actions.Counting);
     }
 
-    private Pad? ReadGrip(double now, bool focused, bool forceProbe)
+    private Pad? ReadGrip(double now, bool focused, bool forceProbe, bool checkOtherSlots)
     {
         Pad? pad = null;
         if (slot is int active && (focused || forceProbe || now >= nextProbe))
@@ -260,7 +269,20 @@ public sealed class ControllerLoop(IControllerIo io)
             }
         }
         if (now >= nextProbe)
+        {
+            if (checkOtherSlots)
+            {
+                hasOtherXInputSlots = false;
+                for (int index = 0; slot.HasValue && index < 4; index++)
+                {
+                    if (index == slot || !io.Read(index).HasValue)
+                        continue;
+                    hasOtherXInputSlots = true;
+                    break;
+                }
+            }
             nextProbe = now + 500;
+        }
         return pad;
     }
 

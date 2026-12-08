@@ -37,6 +37,7 @@ internal static class Tests
             ("试震使用临时参数且不会发送键鼠输入", PreviewVibration),
             ("设置窗口和其他前台应用均可用手柄按键触发同一震动配置", VibrationAcrossFocus),
             ("扳机模式保留 XInput 键鼠映射并处理试震不可用", TriggerFallback),
+            ("无线手柄缺少 GameInput 槽位编号时，仍可用唯一的 XInput 手柄触发扳机", WirelessTriggerWithoutSlot),
             ("任意键支持 8 种震动模式及跟随全局左右侧映射", PerButtonVibrationModes),
             ("单键独立强度与时长可覆盖全局并持久化", PerButtonCustomStrengthAndDuration),
             ("Windows 手柄读数转换保持按键和模拟量方向", WindowsGamepadReading),
@@ -368,6 +369,41 @@ internal static class Tests
         sim.Step(new Pad(0, RT: 200));
         Equal((0, (ushort)0, (ushort)9830), sim.Io.Motors.Last());
         Equal(new Shortcut(0x27), sim.Io.Shortcuts.Last());
+    }
+
+    private static void WirelessTriggerWithoutSlot()
+    {
+        var preset = LightroomSettings.CurrentPreset!;
+        var settings = LightroomSettings with
+        {
+            Presets = [preset with
+            {
+                Bindings = preset.Bindings
+                    .Add(Buttons.LB, Binding.Key(0x31, new(VibrationTarget.LeftTrigger)))
+                    .Add(Buttons.RB, Binding.Key(0x32, new(VibrationTarget.RightTrigger)))
+            }]
+        };
+        var device = new SimulatedTriggerController { XInputSlot = null, Input = new Pad() };
+        var io = new SimulatedIo { TriggerController = device };
+        var loop = new ControllerLoop(io);
+        var status = loop.Tick(settings, 0, suspended: false);
+        True(status.BackgroundTriggers);
+        io.Pads[0] = new Pad(Buttons.LB);
+        loop.Tick(settings, 10, suspended: false);
+        Equal(0, io.Shortcuts.Count);
+        io.Pads[0] = new Pad();
+        loop.Tick(settings, 20, suspended: false);
+        Equal(new Shortcut(0x31), io.Shortcuts.Single());
+        Equal(new RumbleState(LeftTrigger: 9830), device.Motors.Single());
+
+        io.Pads[1] = new Pad();
+        loop.Tick(settings, 600, suspended: false);
+        io.Pads[0] = new Pad(Buttons.RB);
+        loop.Tick(settings, 610, suspended: false);
+        io.Pads[0] = new Pad();
+        loop.Tick(settings, 620, suspended: false);
+        Equal(1, io.Shortcuts.Count);
+        Equal(RumbleState.Zero, device.Motors.Last());
     }
 
     private static void PerButtonVibrationModes()
