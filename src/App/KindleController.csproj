@@ -7,8 +7,15 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>KindleController</AssemblyName>
     <ApplicationIcon>Assets/KindleController.ico</ApplicationIcon>
+    <GameInputVersion>4.1.324</GameInputVersion>
+    <GameInputPackageDirectory>$(NuGetPackageRoot)/microsoft.gameinput/$(GameInputVersion)</GameInputPackageDirectory>
   </PropertyGroup>
   <ItemGroup>
+    <PackageDownload Include="Microsoft.GameInput" Version="[$(GameInputVersion)]" />
+    <Content Include="$(GameInputPackageDirectory)/native/bin/x64/GameInputRedist.dll"
+             Link="GameInputRedist.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="$(GameInputPackageDirectory)/LICENSE.txt" LogicalName="KindleController.GameInput-LICENSE.txt" />
+    <EmbeddedResource Include="$(GameInputPackageDirectory)/NOTICE.txt" LogicalName="KindleController.GameInput-NOTICE.txt" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="KindleController.KindleController.ico" />
     <EmbeddedResource Include="Assets/Tabler-Icons-LICENSE.txt" />
     <ProjectReference Include="../Core/Core.csproj" />

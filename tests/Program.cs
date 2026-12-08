@@ -35,6 +35,7 @@ internal static class Tests
             ("同侧扳机震动随成功动作触发并按时停止", TriggerOnlyVibration),
             ("更换设备或模式后只清理原马达并等待新按键", TriggerDeviceSwitch),
             ("试震使用临时参数且不会发送键鼠输入", PreviewVibration),
+            ("设置窗口和其他前台应用均可用手柄按键触发同一震动配置", VibrationAcrossFocus),
             ("扳机模式保留 XInput 键鼠映射并处理试震不可用", TriggerFallback),
             ("任意键支持 8 种震动模式及跟随全局左右侧映射", PerButtonVibrationModes),
             ("单键独立强度与时长可覆盖全局并持久化", PerButtonCustomStrengthAndDuration),
@@ -316,6 +317,57 @@ internal static class Tests
         sim.Io.TriggerController = device;
         Equal(PreviewResult.Failed, sim.Step(new Pad(), allowPreview: true, preview: preview).Preview);
         Equal(0, sim.Io.Motors.Count);
+
+        var legacy = new Simulation { Settings = Defaults with { VibrationMode = VibrationMode.Triggers } };
+        var foregroundOnly = new SimulatedTriggerController { SupportsBackgroundVibration = false, XInputSlot = null };
+        legacy.Io.TriggerController = foregroundOnly;
+        var status = legacy.Step(new Pad());
+        True(status.TriggerConnected);
+        Equal(false, status.BackgroundTriggers);
+        legacy.Step(new Pad(0, RT: 200));
+        Equal(InputKind.Next, legacy.Io.Inputs.Single());
+        Equal(0, foregroundOnly.Motors.Count);
+        legacy.Io.Focus = null;
+        Equal(PreviewResult.Started, legacy.Step(new Pad(), allowPreview: true, preview: preview).Preview);
+        Equal(new RumbleState(LeftTrigger: 9830), foregroundOnly.Motors.Single());
+    }
+
+    private static void VibrationAcrossFocus()
+    {
+        var preset = new MappingPreset(Guid.NewGuid(), "四马达试震",
+            System.Collections.Immutable.ImmutableDictionary<Buttons, Binding>.Empty
+            .Add(Buttons.LT, Binding.Key(0x25, new(VibrationTarget.LeftGrip)))
+            .Add(Buttons.RT, Binding.Key(0x27, new(VibrationTarget.RightGrip)))
+            .Add(Buttons.LB, Binding.Key(0x78, new(VibrationTarget.LeftTrigger)))
+            .Add(Buttons.RB, Binding.Key(0x79, new(VibrationTarget.RightTrigger))));
+        var sim = new Simulation { Settings = Defaults with { Presets = [preset], ActivePreset = preset.Id } };
+        var device = new SimulatedTriggerController();
+        sim.Io.TriggerController = device;
+        var target = sim.Io.Focus;
+        sim.Io.Focus = null;
+        sim.Step(new Pad(0, LT: 200), allowPreview: true);
+        Equal(0, sim.Io.Motors.Count);
+        sim.Step(new Pad(), allowPreview: true);
+        sim.Step(new Pad(0, LT: 200), allowPreview: true);
+        Equal((0, (ushort)9830, (ushort)0), sim.Io.Motors.Single());
+        sim.Step(new Pad(Buttons.LB), allowPreview: true);
+        sim.Step(new Pad(), allowPreview: true);
+        Equal(new RumbleState(LeftTrigger: 9830), device.Motors.Single());
+        Equal(0, sim.Io.Shortcuts.Count);
+        Equal(0, sim.Io.Inputs.Count);
+
+        sim.Io.Focus = target;
+        sim.Step(new Pad(Buttons.RB, RT: 200));
+        Equal(RumbleState.Zero, device.Motors.Last());
+        sim.Step();
+        Equal(0, sim.Io.Shortcuts.Count);
+        sim.Step(new Pad(Buttons.RB));
+        sim.Step();
+        Equal(new RumbleState(RightTrigger: 9830), device.Motors.Last());
+        Equal(new Shortcut(0x79), sim.Io.Shortcuts.Single());
+        sim.Step(new Pad(0, RT: 200));
+        Equal((0, (ushort)0, (ushort)9830), sim.Io.Motors.Last());
+        Equal(new Shortcut(0x27), sim.Io.Shortcuts.Last());
     }
 
     private static void PerButtonVibrationModes()
@@ -336,11 +388,11 @@ internal static class Tests
         sim.Step();
 
         sim.Step(new(Buttons.A));
-        Equal(new RumbleState(LeftGrip: 9830), device.Motors.Last());
+        Equal((0, (ushort)9830, (ushort)0), sim.Io.Motors.Last());
         sim.Step();
 
         sim.Step(new(Buttons.B));
-        Equal(new RumbleState(RightGrip: 9830), device.Motors.Last());
+        Equal((0, (ushort)0, (ushort)9830), sim.Io.Motors.Last());
         sim.Step();
 
         sim.Step(new(Buttons.X));
@@ -357,9 +409,9 @@ internal static class Tests
         Equal(new RumbleState(LeftTrigger: 9830), device.Motors.Last());
         sim.Step();
 
-        // L3 LeftClick -> BothGrips
+        // L3 LeftClick -> BothGrips (always routed via XInput when available so background rumble works)
         sim.Step(new(Buttons.L3));
-        Equal(new RumbleState(LeftGrip: 9830, RightGrip: 9830), device.Motors.Last());
+        Equal((0, (ushort)9830, (ushort)9830), sim.Io.Motors.Last());
     }
 
     private static void PerButtonCustomStrengthAndDuration()
@@ -1076,6 +1128,8 @@ internal static class Tests
 
     private sealed class SimulatedTriggerController : ITriggerController
     {
+        public bool SupportsBackgroundVibration { get; set; } = true;
+        public int? XInputSlot { get; set; } = 0;
         internal Pad? Input;
         internal bool CanVibrate = true;
         internal readonly List<RumbleState> Motors = [];

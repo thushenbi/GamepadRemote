@@ -2,7 +2,7 @@ namespace KindleController.Core;
 
 public readonly record struct Focus(nint Window, uint Process, long Version);
 public readonly record struct LoopStatus(int? Slot, bool Foreground, bool Counting, bool Exit = false,
-    bool TriggerConnected = false, PreviewResult Preview = PreviewResult.None);
+    bool TriggerConnected = false, PreviewResult Preview = PreviewResult.None, bool BackgroundTriggers = false);
 
 public readonly record struct RumbleState(ushort LeftGrip = 0, ushort RightGrip = 0,
     ushort LeftTrigger = 0, ushort RightTrigger = 0)
@@ -58,6 +58,8 @@ public interface IControllerIo
 
 public interface ITriggerController
 {
+    bool SupportsBackgroundVibration { get; }
+    int? XInputSlot { get; }
     Pad? Read();
     bool SetVibration(ushort leftGrip, ushort rightGrip, ushort leftTrigger, ushort rightTrigger);
 }
@@ -68,7 +70,7 @@ public sealed class ControllerLoop(IControllerIo io)
     private Focus? lastFocus;
     private Guid? lastPreset;
     private VibrationMode lastMode;
-    private bool lastNeedsTriggers;
+    private bool lastNeedsTriggers, lastCanPreview;
     private int? slot;
     private ITriggerController? mappedTriggerController, vibratingTriggerController;
     private int? vibrationSlot;
@@ -85,10 +87,11 @@ public sealed class ControllerLoop(IControllerIo io)
         // before accepting any more mapped actions.
         bool inputReady = io.ReleasePendingInput();
         var focus = suspended || editingBindings ? null : io.Foreground();
+        bool canPreview = allowPreview && !suspended && !editingBindings && focus is null;
         bool useTriggerMode = settings.CurrentPreset?.NeedsTriggerController(settings.VibrationMode)
             ?? settings.VibrationMode == VibrationMode.Triggers;
         if (lastFocus != focus || lastPreset != settings.ActivePreset ||
-            lastMode != settings.VibrationMode || lastNeedsTriggers != useTriggerMode)
+            lastMode != settings.VibrationMode || lastNeedsTriggers != useTriggerMode || lastCanPreview != canPreview)
         {
             ClearMapping();
             nextProbe = now;
@@ -96,6 +99,7 @@ public sealed class ControllerLoop(IControllerIo io)
             lastPreset = settings.ActivePreset;
             lastMode = settings.VibrationMode;
             lastNeedsTriggers = useTriggerMode;
+            lastCanPreview = canPreview;
         }
 
         if (suspended)
@@ -107,11 +111,12 @@ public sealed class ControllerLoop(IControllerIo io)
             return new(null, false, false);
         }
 
-        bool canPreview = allowPreview && !editingBindings && focus is null;
         if ((previewing && !canPreview) || now >= stopAt)
             StopVibration();
 
-        var triggerController = useTriggerMode || canPreview ? io.FindTriggerController() : null;
+        bool wantsTriggerPreview = canPreview &&
+            ((preview is { } previewReq && previewReq.ToRumble().HasTriggers) || vibratingTriggerController is not null);
+        var triggerController = useTriggerMode || wantsTriggerPreview ? io.FindTriggerController() : null;
         Pad? triggerPad = triggerController?.Read();
         var triggerDevice = useTriggerMode && triggerPad.HasValue ? triggerController : null;
         if (!ReferenceEquals(mappedTriggerController, triggerDevice))
@@ -124,34 +129,40 @@ public sealed class ControllerLoop(IControllerIo io)
             (!triggerPad.HasValue || !ReferenceEquals(vibratingTriggerController, triggerController)))
             StopVibration();
 
-        Pad? gripPad = triggerDevice is null || canPreview
-            ? ReadGrip(now, focus.HasValue, canPreview && preview.HasValue) : null;
-        Pad? pad = triggerDevice is null ? gripPad : triggerPad;
+        Pad? gripPad = ReadGrip(now, focus.HasValue || canPreview, canPreview && preview.HasValue);
+        bool useTriggerInput = triggerDevice is { SupportsBackgroundVibration: true, XInputSlot: var triggerSlot } &&
+            (triggerSlot is null || triggerSlot != slot);
+        Pad? pad = useTriggerInput ? triggerPad : gripPad ?? triggerPad;
         var previewResult = canPreview && preview is { } request
             ? TryPreview(request, now, triggerPad.HasValue ? triggerController : null) : PreviewResult.None;
 
         LoopStatus Status(bool counting = false, bool exit = false, bool? foreground = null) =>
-            new(slot, foreground ?? focus.HasValue, counting, exit, triggerPad.HasValue, previewResult);
+            new(slot, foreground ?? focus.HasValue, counting, exit, triggerPad.HasValue, previewResult,
+                triggerPad.HasValue && triggerController is { SupportsBackgroundVibration: true });
 
-        if (focus is not Focus target || pad is not Pad state)
+        if (pad is not Pad state || (focus is null && !canPreview))
         {
             io.SetArrowKeys(ArrowKeys.None);
             return Status();
         }
 
         var actions = mapping.Step(state, true, settings.Enabled && inputReady, now, settings);
-        if (actions.Counting || !settings.Enabled || !inputReady)
+        if (!previewing && (actions.Counting || !settings.Enabled || !inputReady))
             StopVibration();
 
-        if (actions.Exit && io.StillForeground(target))
+        if (actions.Exit)
         {
-            Stop();
-            return Status(exit: true);
+            if (focus is Focus exitTarget && io.StillForeground(exitTarget))
+            {
+                Stop();
+                return Status(exit: true);
+            }
+            ClearMapping();
+            return Status();
         }
 
-        var arrows = actions.Arrows;
-        if (arrows != ArrowKeys.None && !io.StillForeground(target))
-            arrows = ArrowKeys.None;
+        var arrows = focus is Focus arrowTarget && actions.Arrows != ArrowKeys.None && io.StillForeground(arrowTarget)
+            ? actions.Arrows : ArrowKeys.None;
         if (!io.SetArrowKeys(arrows))
         {
             ClearMapping();
@@ -179,21 +190,32 @@ public sealed class ControllerLoop(IControllerIo io)
                 Accumulate(request.Source, request.Vibration);
         }
 
-        if (actions.Page != Page.None && Send(target, actions.Page == Page.Next ? InputKind.Next : InputKind.Previous))
+        bool SendAction(InputKind kind) => canPreview || (focus is Focus target && Send(target, kind));
+
+        if (actions.Page != Page.None && SendAction(actions.Page == Page.Next ? InputKind.Next : InputKind.Previous))
             AccumulateAll(actions.PageVibrations);
-        if (actions.Click && Send(target, InputKind.Click))
+        if (actions.Click && SendAction(InputKind.Click))
             AccumulateAll(actions.ClickVibrations);
         if (actions.Shortcuts is { } shortcuts)
         {
             foreach (var action in shortcuts)
             {
-                if (io.ReleasePendingInput() && io.StillForeground(target) && io.SendShortcut(action.Shortcut))
+                if (canPreview || (focus is Focus shortcutTarget && io.ReleasePendingInput() &&
+                    io.StillForeground(shortcutTarget) && io.SendShortcut(action.Shortcut)))
                     Accumulate(action.Source, action.Vibration);
             }
         }
 
-        if (!rumble.IsZero && io.StillForeground(target))
-            StartVibration(rumble, durationMs, now, triggerDevice, preferXInputForGrips: triggerDevice is null);
+        if (!canPreview && triggerDevice is not { SupportsBackgroundVibration: true })
+            rumble = rumble with { LeftTrigger = 0, RightTrigger = 0 };
+        if (!previewing && !rumble.IsZero && (canPreview || focus is Focus vibrationTarget && io.StillForeground(vibrationTarget)))
+        {
+            StartVibration(rumble, durationMs, now, triggerDevice,
+                preferXInputForGrips: slot.HasValue && !useTriggerInput);
+        }
+
+        if (focus is not Focus target)
+            return Status();
 
         if (actions.X != 0 || actions.Y != 0)
             Send(target, InputKind.Move, actions.X, actions.Y);
@@ -268,25 +290,22 @@ public sealed class ControllerLoop(IControllerIo io)
     {
         if (rumble.HasTriggers || (!preferXInputForGrips && triggerDevice is not null))
         {
-            if (triggerDevice is null ||
-                !triggerDevice.SetVibration(rumble.LeftGrip, rumble.RightGrip, rumble.LeftTrigger, rumble.RightTrigger))
+            if (triggerDevice is null)
                 return false;
-            if (vibrationSlot is int oldGrip)
-            {
-                io.SetVibration(oldGrip, 0, 0);
-                vibrationSlot = null;
-            }
+            if (vibrationSlot.HasValue)
+                StopVibration();
+            if (!triggerDevice.SetVibration(rumble.LeftGrip, rumble.RightGrip, rumble.LeftTrigger, rumble.RightTrigger))
+                return false;
             vibratingTriggerController = triggerDevice;
         }
         else
         {
-            if (slot is not int owner || !io.SetVibration(owner, rumble.LeftGrip, rumble.RightGrip))
+            if (slot is not int owner)
                 return false;
-            if (vibratingTriggerController is { } oldTrigger)
-            {
-                oldTrigger.SetVibration(0, 0, 0, 0);
-                vibratingTriggerController = null;
-            }
+            if (vibratingTriggerController is not null)
+                StopVibration();
+            if (!io.SetVibration(owner, rumble.LeftGrip, rumble.RightGrip))
+                return false;
             vibrationSlot = owner;
         }
         stopAt = now + milliseconds;

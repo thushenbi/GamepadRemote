@@ -120,7 +120,7 @@ internal sealed class Polling(IControllerIo io, LocalLog log, Preferences initia
                         preview = status.Preview;
                     }
                     int normalDelay = suspended ? 250 :
-                        status.Foreground && (status.Slot.HasValue || status.TriggerConnected) ? 10 : 50;
+                        (status.Foreground || options.AllowPreview) && (status.Slot.HasValue || status.TriggerConnected) ? 10 : 50;
                     delay = loop.PollDelay(clock.Elapsed.TotalMilliseconds, normalDelay);
                 }
                 if (latest.Status != status || latest.PreviewId != previewId)

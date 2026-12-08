@@ -48,6 +48,7 @@ internal sealed class SettingsForm : Form
 
     private readonly Func<int, VibrationEffect, bool> preview;
     private readonly Action<bool> setEditingBindings;
+    private readonly Action<bool> setPreviewAvailable;
     private readonly Func<Preferences, bool> save;
     private readonly Action<Guid> activatePreset;
     private readonly ControllerCanvasControl canvas = new() { Dock = DockStyle.Fill };
@@ -89,7 +90,7 @@ internal sealed class SettingsForm : Form
     private Guid? activePresetId;
     private string activePresetName = "未选择预设";
     private bool updatingUi;
-    private bool gripsAvailable, triggersAvailable;
+    private bool gripsAvailable, triggersAvailable, backgroundTriggers;
     private int nextPreviewId;
     private int? pendingPreviewId;
     private string previewFeedback = "";
@@ -109,6 +110,7 @@ internal sealed class SettingsForm : Form
         this.activatePreset = activatePreset;
         this.preview = preview;
         this.setEditingBindings = setEditingBindings;
+        this.setPreviewAvailable = setPreviewAvailable;
         drafts = settings.Presets;
         activePresetId = settings.ActivePreset;
         activePresetName = settings.CurrentPreset?.Name ?? "未选择预设";
@@ -581,14 +583,14 @@ internal sealed class SettingsForm : Form
     public void ShowStatus(string controllerText, Guid? currentActivePresetId, string presetText, string mappingText,
         bool canEnable, bool canPause, string noticeText, Polling.Snapshot snapshot)
     {
-        bool prevGrips = gripsAvailable, prevTriggers = triggersAvailable;
+        bool prevGrips = gripsAvailable, prevTriggers = triggersAvailable, prevBackgroundTriggers = backgroundTriggers;
         Guid? prevActive = activePresetId;
         string prevActiveName = activePresetName;
 
         activePresetId = currentActivePresetId;
         activePresetName = presetText;
-        controllerBadge.Text = $"Xbox：{controllerText}";
         bool connected = !snapshot.Failed && (snapshot.Status.Slot.HasValue || snapshot.Status.TriggerConnected);
+        controllerBadge.Text = connected ? $"Xbox：{controllerText}" : "手柄未连接（请按西瓜键开机）";
         controllerBadge.ForeColor = connected ? Color.FromArgb(167, 243, 208) : Color.FromArgb(252, 165, 165);
         controllerBadge.BackColor = connected ? Color.FromArgb(20, 48, 44) : Color.FromArgb(56, 26, 32);
 
@@ -600,6 +602,7 @@ internal sealed class SettingsForm : Form
 
         gripsAvailable = !snapshot.Failed && snapshot.Status.Slot.HasValue;
         triggersAvailable = !snapshot.Failed && snapshot.Status.TriggerConnected;
+        backgroundTriggers = triggersAvailable && snapshot.Status.BackgroundTriggers;
         if (pendingPreviewId.HasValue && pendingPreviewId == snapshot.PreviewId)
         {
             pendingPreviewId = null;
@@ -615,7 +618,7 @@ internal sealed class SettingsForm : Form
         }
         if (prevActive != activePresetId || prevActiveName != activePresetName)
             UpdatePresetButtons();
-        if (prevTriggers != triggersAvailable || prevGrips != gripsAvailable)
+        if (prevTriggers != triggersAvailable || prevGrips != gripsAvailable || prevBackgroundTriggers != backgroundTriggers)
         {
             canvas.SetState(SelectedPreset, SelectedGlobalMode, (int)globalVibPercent.Value, (int)globalVibMs.Value, triggersAvailable);
             RefreshInspector();
@@ -809,10 +812,11 @@ internal sealed class SettingsForm : Form
                     vibResolvedHint.ForeColor = TextMuted;
                     vibResolvedHint.Text = "此按键触发时不震动。";
                 }
-                else if (VibrationResolver.UsesTriggerMotors(resolved) && !triggersAvailable)
+                else if (VibrationResolver.UsesTriggerMotors(resolved) && !backgroundTriggers)
                 {
                     vibResolvedHint.ForeColor = Color.FromArgb(251, 191, 36);
-                    vibResolvedHint.Text = $"当前连接未报告扳机马达支持，选「{ControllerCanvasControl.ShortTargetName(resolved)}」暂不会震动（可改选左/右/双握把，或用有线/无线适配器）。";
+                    string capability = triggersAvailable ? "当前接口仅支持设置窗口试震" : "等待检测扳机马达";
+                    vibResolvedHint.Text = $"目标：{ControllerCanvasControl.ShortTargetName(resolved)}马达 · {effectivePct}% · {effectiveMs}ms（{capability}）";
                 }
                 else
                 {
@@ -1091,6 +1095,7 @@ internal sealed class SettingsForm : Form
 
     private void SendPreview(VibrationEffect effect)
     {
+        setPreviewAvailable(true);
         canvas.PulseMotors(effect.ToRumble(), effect.Milliseconds);
         int id = ++nextPreviewId;
         if (preview(id, effect))
@@ -1109,17 +1114,19 @@ internal sealed class SettingsForm : Form
 
     private void UpdatePreviewAvailability()
     {
-        bool globalTriggers = SelectedGlobalMode == VibrationMode.Triggers;
-        previewLeftBtn.Enabled = previewRightBtn.Enabled = globalTriggers ? triggersAvailable : gripsAvailable;
+        bool anyController = gripsAvailable || triggersAvailable;
+        previewLeftBtn.Enabled = previewRightBtn.Enabled = anyController;
+        if (!anyController && string.IsNullOrEmpty(previewFeedback))
+            footerStatus.Text = "未检测到手柄：请按手柄西瓜键开机，连上后即可点试震。";
+        else if (anyController && footerStatus.Text == "未检测到手柄：请按手柄西瓜键开机，连上后即可点试震。")
+            footerStatus.Text = "";
 
         if (canvas.Selected.Kind == CanvasTargetKind.Button && SelectedPreset is { } preset &&
             preset.Bindings.TryGetValue(canvas.Selected.Button, out var binding))
         {
             var resolved = VibrationResolver.ResolveTarget(binding.EffectiveVibration(canvas.Selected.Button).Target,
                 SelectedGlobalMode, canvas.Selected.Button);
-            bool needsTriggers = VibrationResolver.UsesTriggerMotors(resolved);
-            testButtonVibBtn.Enabled = resolved != VibrationTarget.None &&
-                (needsTriggers ? triggersAvailable : gripsAvailable || triggersAvailable);
+            testButtonVibBtn.Enabled = resolved != VibrationTarget.None && anyController;
         }
         else
         {
