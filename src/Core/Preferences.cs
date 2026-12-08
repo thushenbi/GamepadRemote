@@ -50,6 +50,13 @@ public sealed class PreferencesFile(string path)
                 throw new JsonException("Invalid settings.");
             if (!config.ContainsKey("Presets") || config["Presets"] is JsonObject)
                 MigratePresets(config);
+            else if (config["Presets"] is JsonArray presets)
+                foreach (var entry in presets.OfType<JsonObject>())
+                {
+                    MigrateStickBindings(entry);
+                    if (entry["Bindings"] is JsonObject bindings)
+                        MigrateKeyTriggers(bindings);
+                }
             // Older files' window associations are ignored as unknown properties.
             var preferences = config.Deserialize<Preferences>(JsonOptions);
             return preferences is { IsValid: true } ? preferences : throw new JsonException("Invalid settings.");
@@ -78,14 +85,66 @@ public sealed class PreferencesFile(string path)
             string[] keys = ["Kindle", "Lightroom", "Custom"];
             for (int index = 0; index < keys.Length; index++)
             {
-                var bindings = (legacy[keys[index]] as JsonObject)?["Bindings"]
-                    ?.Deserialize<ImmutableDictionary<Buttons, Binding>>(JsonOptions)
+                if ((legacy[keys[index]] as JsonObject)?["Bindings"] is not JsonObject bindingNodes)
+                    throw new JsonException("Invalid legacy preset bindings.");
+                MigrateKeyTriggers(bindingNodes);
+                var bindings = bindingNodes.Deserialize<ImmutableDictionary<Buttons, Binding>>(JsonOptions)
                     ?? throw new JsonException("Invalid legacy preset bindings.");
+                if (index == 0)
+                    bindings = bindings.AddRange(MappingPreset.PointerBindings).AddRange(MappingPreset.ScrollBindings);
                 presets = presets.SetItem(index, presets[index] with { Bindings = bindings });
             }
         }
         config["Presets"] = JsonSerializer.SerializeToNode(presets, JsonOptions);
         config["ActivePreset"] = presets[active - 1].Id;
+    }
+
+    private static void MigrateStickBindings(JsonObject preset)
+    {
+        if (!preset.ContainsKey("UseReadingSticks") && !preset.ContainsKey("LeftStick"))
+            return;
+        if (preset["Bindings"] is not JsonObject bindings)
+            throw new JsonException("Invalid preset bindings.");
+
+        bool reading = preset["UseReadingSticks"]?.Deserialize<bool>(JsonOptions) ?? false;
+        int left = preset["LeftStick"]?.Deserialize<int>(JsonOptions) ?? (reading ? 1 : 0);
+        void Add(Buttons direction, Binding binding)
+        {
+            string name = direction.ToString();
+            if (!bindings.ContainsKey(name) && !bindings.ContainsKey(((uint)direction).ToString()))
+                bindings[name] = JsonSerializer.SerializeToNode(binding, JsonOptions);
+        }
+
+        if (left == 1)
+            foreach (var (direction, binding) in MappingPreset.PointerBindings)
+                Add(direction, binding);
+        else if (left == 2)
+        {
+            Add(Buttons.LeftStickLeft, Binding.Key(0x25, trigger: KeyTrigger.Hold));
+            Add(Buttons.LeftStickUp, Binding.Key(0x26, trigger: KeyTrigger.Hold));
+            Add(Buttons.LeftStickRight, Binding.Key(0x27, trigger: KeyTrigger.Hold));
+            Add(Buttons.LeftStickDown, Binding.Key(0x28, trigger: KeyTrigger.Hold));
+        }
+        else if (left != 0)
+            throw new JsonException("Invalid legacy left stick mode.");
+
+        if (reading)
+            foreach (var (direction, binding) in MappingPreset.ScrollBindings)
+                Add(direction, binding);
+    }
+
+    private static void MigrateKeyTriggers(JsonObject bindings)
+    {
+        foreach (var (_, node) in bindings)
+        {
+            if (node is not JsonObject binding || !binding.TryGetPropertyValue("Hold", out var hold) ||
+                binding.ContainsKey("Trigger"))
+                continue;
+            if (hold is not JsonValue value || !value.TryGetValue<bool>(out bool wasHeld))
+                throw new JsonException("Invalid legacy key trigger.");
+            if (wasHeld)
+                binding["Trigger"] = (int)KeyTrigger.Hold;
+        }
     }
 
     public void Save(Preferences preferences)

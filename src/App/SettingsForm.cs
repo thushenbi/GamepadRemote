@@ -23,16 +23,10 @@ internal sealed class SettingsForm : Form
     private static readonly Color AccentCyan = Color.FromArgb(14, 165, 233);
     private static readonly Color AccentPurple = Color.FromArgb(139, 92, 246);
 
-    private static readonly (VibrationTarget Target, string Label, Color Accent)[] TargetOptions =
+    private static readonly VibrationTarget[] TargetOptions =
     [
-        (VibrationTarget.FollowGlobal, "跟随全局", AccentCyan),
-        (VibrationTarget.None, "无震动", ControllerCanvasControl.GrayMotor),
-        (VibrationTarget.LeftTrigger, "左扳机", ControllerCanvasControl.CyanMotor),
-        (VibrationTarget.RightTrigger, "右扳机", ControllerCanvasControl.AmberMotor),
-        (VibrationTarget.BothTriggers, "双扳机", ControllerCanvasControl.SkyMotor),
-        (VibrationTarget.LeftGrip, "左握把", ControllerCanvasControl.PurpleMotor),
-        (VibrationTarget.RightGrip, "右握把", ControllerCanvasControl.PurpleMotor),
-        (VibrationTarget.BothGrips, "双握把", ControllerCanvasControl.PurpleMotor)
+        VibrationTarget.FollowGlobal, VibrationTarget.None, VibrationTarget.LeftTrigger, VibrationTarget.RightTrigger,
+        VibrationTarget.BothTriggers, VibrationTarget.LeftGrip, VibrationTarget.RightGrip, VibrationTarget.BothGrips
     ];
 
     private static readonly (Buttons Button, string Title)[] ButtonTitles =
@@ -43,7 +37,11 @@ internal sealed class SettingsForm : Form
         (Buttons.A, "A 键"), (Buttons.B, "B 键"), (Buttons.X, "X 键"), (Buttons.Y, "Y 键"),
         (Buttons.Up, "十字键 · 上"), (Buttons.Down, "十字键 · 下"),
         (Buttons.Left, "十字键 · 左"), (Buttons.Right, "十字键 · 右"),
-        (Buttons.View, "View · 返回键"), (Buttons.Menu, "Menu · 菜单键")
+        (Buttons.View, "View · 返回键"), (Buttons.Menu, "Menu · 菜单键"),
+        (Buttons.LeftStickUp, "左摇杆 · 上"), (Buttons.LeftStickDown, "左摇杆 · 下"),
+        (Buttons.LeftStickLeft, "左摇杆 · 左"), (Buttons.LeftStickRight, "左摇杆 · 右"),
+        (Buttons.RightStickUp, "右摇杆 · 上"), (Buttons.RightStickDown, "右摇杆 · 下"),
+        (Buttons.RightStickLeft, "右摇杆 · 左"), (Buttons.RightStickRight, "右摇杆 · 右")
     ];
 
     private readonly Func<int, VibrationEffect, bool> preview;
@@ -67,11 +65,13 @@ internal sealed class SettingsForm : Form
     // Inspector panels
     private readonly Panel inspectorHost;
     private readonly Label inspTitle, inspSubTag;
-    private readonly Panel buttonInspector, leftStickInspector, rightStickInspector, globalInspector;
+    private readonly Panel buttonInspector, globalInspector;
 
     // Button inspector controls
     private readonly ComboBox actionPicker;
-    private readonly Label shortcutDisplay, chordHint, vibResolvedHint;
+    private readonly Label shortcutDisplay, keyTriggerHint, chordHint, vibResolvedHint;
+    private readonly ComboBox keyTriggerPicker;
+    private readonly Control keyTriggerRow;
     private readonly Button recordKeyBtn, clearBindingBtn, resetBindingBtn, testButtonVibBtn;
     private readonly Dictionary<VibrationTarget, Button> targetButtons = [];
     private readonly CheckBox customStrengthCheck;
@@ -81,9 +81,6 @@ internal sealed class SettingsForm : Form
     private readonly NumericUpDown triggerInlineNum;
 
     // Stick & Global parameter controls
-    private readonly ComboBox leftStickModeCombo;
-    private readonly CheckBox rightStickEnableCheck;
-    private readonly NumericUpDown mouseSpeedNum, leftDeadZoneNum, scrollSpeedNum, rightDeadZoneNum, triggerThresholdNum;
     private readonly NumericUpDown globalMouseNum, globalLeftDzNum, globalScrollNum, globalRightDzNum, globalTriggerNum;
 
     private ImmutableArray<MappingPreset> drafts;
@@ -293,7 +290,7 @@ internal sealed class SettingsForm : Form
         shortcutDisplay = new Label
         {
             AutoSize = true, ForeColor = TextPrimary, Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
-            Margin = new Padding(0, 4, 0, 4), Text = "当前输出：未绑定"
+            Margin = new Padding(0, 4, 0, 4), Text = "当前输出：未绑定", MaximumSize = new Size(322, 0)
         };
         var mapBtnRow = new TableLayoutPanel
         {
@@ -304,7 +301,7 @@ internal sealed class SettingsForm : Form
         mapBtnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31f));
         mapBtnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31f));
         recordKeyBtn = PrimaryButton("录入按键…", CaptureShortcutForSelected);
-        clearBindingBtn = SmallButton("清空绑定", ClearSelectedBinding);
+        clearBindingBtn = SmallButton("清除输出", ClearSelectedBinding);
         resetBindingBtn = SmallButton("恢复默认", ResetSelectedBinding);
         foreach (var b in new[] { recordKeyBtn, clearBindingBtn, resetBindingBtn })
         {
@@ -316,13 +313,22 @@ internal sealed class SettingsForm : Form
         mapBtnRow.Controls.Add(recordKeyBtn, 0, 0);
         mapBtnRow.Controls.Add(clearBindingBtn, 1, 0);
         mapBtnRow.Controls.Add(resetBindingBtn, 2, 0);
+        keyTriggerPicker = StyledCombo(170, "触发方式");
+        keyTriggerPicker.Anchor = AnchorStyles.Right;
+        keyTriggerPicker.Items.AddRange(["触发一次", "按住保持", "按住连发"]);
+        keyTriggerPicker.SelectedIndexChanged += (_, _) => OnKeyTriggerChanged();
+        keyTriggerRow = LabeledInline("触发方式", keyTriggerPicker);
+        keyTriggerRow.Visible = false;
+        keyTriggerHint = MutedLabel("", new Padding(0, 0, 0, 4));
+        keyTriggerHint.MaximumSize = new Size(322, 0);
+        keyTriggerHint.Visible = false;
         chordHint = new Label
         {
             AutoSize = true, MaximumSize = new Size(322, 0), ForeColor = Color.FromArgb(251, 191, 36),
             Margin = new Padding(0, 4, 0, 0), Visible = false,
             Text = "LB、RB、Menu 单独绑定时在松开后触发，三键同按优先退出。"
         };
-        mapCard.Controls.AddRange([actionPicker, shortcutDisplay, mapBtnRow, chordHint]);
+        mapCard.Controls.AddRange([actionPicker, shortcutDisplay, mapBtnRow, keyTriggerRow, keyTriggerHint, chordHint]);
 
         // Card 2: Per-Button Vibration
         var vibCard = CreateCard("震动反馈（逐键独立配置）");
@@ -338,7 +344,8 @@ internal sealed class SettingsForm : Form
 
         for (int i = 0; i < TargetOptions.Length; i++)
         {
-            var (target, label, _) = TargetOptions[i];
+            var target = TargetOptions[i];
+            string label = ControllerCanvasControl.ShortTargetName(target);
             var btn = new Button
             {
                 Text = label, Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
@@ -382,54 +389,7 @@ internal sealed class SettingsForm : Form
 
         buttonInspector.Controls.AddRange([mapCard, vibCard, triggerExtraCard]);
 
-        // -- 3b. Left Stick Inspector --
-        leftStickInspector = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            BackColor = Color.Transparent, Padding = new Padding(0, 2, 0, 10), Visible = false
-        };
-        var lsCard = CreateCard("左摇杆映射与手感");
-        leftStickModeCombo = StyledCombo(322, "左摇杆方向");
-        leftStickModeCombo.Items.AddRange(["未绑定", "移动鼠标", "键盘方向键（↑ ↓ ← →）"]);
-        leftStickModeCombo.SelectedIndexChanged += (_, _) => OnLeftStickModeChanged();
-        mouseSpeedNum = StyledNumber(100, 2500, settings.MouseSpeed, 50, "鼠标满幅速度", 82);
-        leftDeadZoneNum = StyledNumber(5, 60, settings.LeftDeadZone, 1, "左摇杆死区", 82);
-        mouseSpeedNum.ValueChanged += (_, _) => SyncGlobalNumeric(globalMouseNum, mouseSpeedNum);
-        leftDeadZoneNum.ValueChanged += (_, _) => SyncGlobalNumeric(globalLeftDzNum, leftDeadZoneNum);
-        lsCard.Controls.AddRange([
-            MutedLabel("左摇杆方向模式", new Padding(0, 0, 0, 4)), leftStickModeCombo,
-            LabeledInline("鼠标满幅速度（像素/秒）", mouseSpeedNum),
-            LabeledInline("左摇杆死区（%）", leftDeadZoneNum)
-        ]);
-        leftStickInspector.Controls.Add(lsCard);
-
-        // -- 3c. Right Stick Inspector --
-        rightStickInspector = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            BackColor = Color.Transparent, Padding = new Padding(0, 2, 0, 10), Visible = false
-        };
-        var rsCard = CreateCard("右摇杆滚轮与手感");
-        rightStickEnableCheck = new CheckBox
-        {
-            Text = "启用右摇杆上下滚动页面", AutoSize = true, ForeColor = TextPrimary,
-            Margin = new Padding(0, 2, 0, 6), AccessibleName = "右摇杆滚动开关"
-        };
-        rightStickEnableCheck.CheckedChanged += (_, _) => OnRightStickToggled();
-        scrollSpeedNum = StyledNumber(1, 20, settings.ScrollSpeed, 1, "滚动满幅速度", 82);
-        rightDeadZoneNum = StyledNumber(5, 60, settings.RightDeadZone, 1, "右摇杆死区", 82);
-        scrollSpeedNum.ValueChanged += (_, _) => SyncGlobalNumeric(globalScrollNum, scrollSpeedNum);
-        rightDeadZoneNum.ValueChanged += (_, _) => SyncGlobalNumeric(globalRightDzNum, rightDeadZoneNum);
-        rsCard.Controls.AddRange([
-            rightStickEnableCheck,
-            LabeledInline("滚动满幅速度（格/秒）", scrollSpeedNum),
-            LabeledInline("右摇杆死区（%）", rightDeadZoneNum)
-        ]);
-        rightStickInspector.Controls.Add(rsCard);
-
-        // -- 3d. Global Settings Inspector --
+        // -- 3b. Global Settings Inspector --
         globalInspector = new FlowLayoutPanel
         {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -442,12 +402,9 @@ internal sealed class SettingsForm : Form
         globalScrollNum = StyledNumber(1, 20, settings.ScrollSpeed, 1, "全局滚动速度", 82);
         globalRightDzNum = StyledNumber(5, 60, settings.RightDeadZone, 1, "全局右摇杆死区", 82);
         globalTriggerNum = StyledNumber(32, 250, settings.TriggerThreshold, 1, "全局扳机阈值", 82);
-        globalMouseNum.ValueChanged += (_, _) => SyncGlobalNumeric(mouseSpeedNum, globalMouseNum);
-        globalLeftDzNum.ValueChanged += (_, _) => SyncGlobalNumeric(leftDeadZoneNum, globalLeftDzNum);
-        globalScrollNum.ValueChanged += (_, _) => SyncGlobalNumeric(scrollSpeedNum, globalScrollNum);
-        globalRightDzNum.ValueChanged += (_, _) => SyncGlobalNumeric(rightDeadZoneNum, globalRightDzNum);
+        foreach (var control in new[] { globalMouseNum, globalLeftDzNum, globalScrollNum, globalRightDzNum })
+            control.ValueChanged += (_, _) => footerStatus.Text = "有未保存的改动（点击「保存设置」生效）。";
         globalTriggerNum.ValueChanged += (_, _) => SyncTriggerThreshold((int)globalTriggerNum.Value);
-        triggerThresholdNum = globalTriggerNum;
         globalCard.Controls.AddRange([
             LabeledInline("鼠标满幅速度（像素/秒）", globalMouseNum),
             LabeledInline("左摇杆死区（%）", globalLeftDzNum),
@@ -457,7 +414,7 @@ internal sealed class SettingsForm : Form
         ]);
         globalInspector.Controls.Add(globalCard);
 
-        inspectorHost.Controls.AddRange([buttonInspector, leftStickInspector, rightStickInspector, globalInspector]);
+        inspectorHost.Controls.AddRange([buttonInspector, globalInspector]);
 
         // ===== 4. Center Workspace (View Switch Bar + Canvas + Bottom Global Vibration Bar) =====
         var centerContainer = new Panel { Dock = DockStyle.Fill, BackColor = WindowBg };
@@ -577,7 +534,6 @@ internal sealed class SettingsForm : Form
     }
 
     internal void SelectButtonForTest(Buttons button) => SelectCanvasTarget(CanvasSelection.ForButton(button));
-    internal void SelectLeftStickForTest() => SelectCanvasTarget(CanvasSelection.LeftStick);
     internal void SetViewModeForTest(CanvasViewMode mode) => SetViewMode(mode);
 
     public void ShowStatus(string controllerText, Guid? currentActivePresetId, string presetText, string mappingText,
@@ -638,7 +594,7 @@ internal sealed class SettingsForm : Form
         LeftDeadZone = (int)globalLeftDzNum.Value,
         ScrollSpeed = (int)globalScrollNum.Value,
         RightDeadZone = (int)globalRightDzNum.Value,
-        TriggerThreshold = (int)triggerThresholdNum.Value,
+        TriggerThreshold = (int)globalTriggerNum.Value,
         Presets = drafts
     };
 
@@ -754,8 +710,6 @@ internal sealed class SettingsForm : Form
             bool hasPreset = preset is not null;
 
             buttonInspector.Visible = sel.Kind == CanvasTargetKind.Button;
-            leftStickInspector.Visible = sel.Kind == CanvasTargetKind.LeftStick;
-            rightStickInspector.Visible = sel.Kind == CanvasTargetKind.RightStick;
             globalInspector.Visible = sel.Kind == CanvasTargetKind.Global;
 
             if (sel.Kind == CanvasTargetKind.Button)
@@ -764,50 +718,72 @@ internal sealed class SettingsForm : Form
                 inspTitle.Text = GetButtonTitle(btn);
                 Binding binding = default;
                 bool hasBinding = hasPreset && preset!.Bindings.TryGetValue(btn, out binding);
+                bool hasOutput = hasBinding && binding.Action != BindingAction.Vibration;
+                bool isKeyboard = hasOutput && binding.Action == BindingAction.Keyboard;
+                bool isStick = (btn & StickDirections.All) != 0;
+                bool isVertical = (btn & StickDirections.Vertical) != 0;
 
                 inspSubTag.Text = !hasPreset ? "请先新建或选择一个预设"
-                    : hasBinding ? $"已映射：{ControllerCanvasControl.ShortActionName(binding)}" : "未绑定";
+                    : hasOutput ? $"已映射：{ControllerCanvasControl.ShortActionName(binding)}" : hasBinding ? "仅震动" : "未绑定";
                 inspSubTag.ForeColor = hasBinding ? AccentCyan : TextMuted;
 
                 buttonInspector.Enabled = hasPreset;
-                actionPicker.SelectedIndex = !hasBinding ? 0 : binding.Action switch
+                int optionCount = isVertical ? 7 : isStick ? 6 : 5;
+                while (actionPicker.Items.Count > optionCount)
+                    actionPicker.Items.RemoveAt(actionPicker.Items.Count - 1);
+                if (isStick && actionPicker.Items.Count == 5)
+                    actionPicker.Items.Add("移动鼠标");
+                if (isVertical && actionPicker.Items.Count == 6)
+                    actionPicker.Items.Add("滚动页面");
+                actionPicker.SelectedIndex = !hasOutput ? 0 : binding.Action switch
                 {
                     BindingAction.Keyboard => 1,
                     BindingAction.PreviousPage => 2,
                     BindingAction.NextPage => 3,
                     BindingAction.LeftClick => 4,
-                    _ => 0
+                    BindingAction.MovePointer => 5,
+                    BindingAction.ScrollPage => 6,
+                    _ => throw new ArgumentOutOfRangeException(nameof(binding))
                 };
-                shortcutDisplay.Text = hasBinding
+                shortcutDisplay.Text = hasOutput
                     ? $"当前输出：{ControllerCanvasControl.ShortActionName(binding)}"
                     : "当前输出：未绑定";
-                clearBindingBtn.Enabled = hasBinding;
+                clearBindingBtn.Enabled = hasOutput;
+                keyTriggerRow.Visible = keyTriggerHint.Visible = isKeyboard;
+                keyTriggerPicker.SelectedIndex = isKeyboard ? (int)binding.Trigger : -1;
+                if (isKeyboard)
+                    keyTriggerHint.Text = binding.Trigger switch
+                    {
+                        KeyTrigger.Once => isStick ? "每推一次，只发一次键。" : "每按一次，只发一次键。",
+                        KeyTrigger.Hold => isStick ? "推住时保持键盘键按下，回中就松键。" : "按住多久，键盘键就按住多久。",
+                        KeyTrigger.Repeat => isStick ? "推住时反复发键，回中就停。" : "按住时反复发键，松开就停。",
+                        _ => throw new ArgumentOutOfRangeException(nameof(binding))
+                    };
                 bool hasDefaultPreset = hasPreset && MappingPreset.Defaults.Any(d => d.Id == preset!.Id);
                 resetBindingBtn.Visible = hasDefaultPreset;
                 chordHint.Visible = (btn & (Buttons.LB | Buttons.RB | Buttons.Menu)) != 0;
+                chordHint.Text = binding.Trigger != KeyTrigger.Once
+                    ? "三键同按会释放已发送的按键并进入退出计时。"
+                    : "LB、RB、Menu 的单次动作在松开时触发，三键同按优先退出。";
 
                 var vib = hasBinding ? binding.EffectiveVibration(btn) : new ButtonVibration(VibrationTarget.None);
                 var resolved = VibrationResolver.ResolveTarget(vib.Target, SelectedGlobalMode, btn);
                 int effectivePct = vib.Percent ?? (int)globalVibPercent.Value;
                 int effectiveMs = vib.Milliseconds ?? (int)globalVibMs.Value;
 
-                foreach (var (target, _, accent) in TargetOptions)
+                foreach (var target in TargetOptions)
                 {
                     var tBtn = targetButtons[target];
-                    tBtn.Enabled = hasBinding;
-                    bool isSelected = hasBinding && vib.Target == target;
+                    var accent = target == VibrationTarget.FollowGlobal ? AccentCyan : ControllerCanvasControl.ColorForTarget(target);
+                    var labelColor = VibrationResolver.UsesGripMotors(target) ? accent : TextPrimary;
+                    bool isSelected = vib.Target == target;
                     tBtn.BackColor = isSelected ? Color.FromArgb(34, accent) : InputBg;
-                    tBtn.ForeColor = !hasBinding ? TextMuted : isSelected ? Color.White : TextPrimary;
+                    tBtn.ForeColor = isSelected ? Color.White : labelColor;
                     tBtn.FlatAppearance.BorderColor = isSelected ? accent : BorderCol;
                     tBtn.FlatAppearance.BorderSize = isSelected ? 2 : 1;
                 }
 
-                if (!hasBinding)
-                {
-                    vibResolvedHint.ForeColor = TextMuted;
-                    vibResolvedHint.Text = "先为该按键绑定动作后，即可配置专属震动反馈。";
-                }
-                else if (resolved == VibrationTarget.None)
+                if (resolved == VibrationTarget.None)
                 {
                     vibResolvedHint.ForeColor = TextMuted;
                     vibResolvedHint.Text = "此按键触发时不震动。";
@@ -841,22 +817,6 @@ internal sealed class SettingsForm : Form
 
                 triggerExtraCard.Visible = btn is Buttons.LT or Buttons.RT;
                 triggerInlineNum.Value = globalTriggerNum.Value;
-            }
-            else if (sel.Kind == CanvasTargetKind.LeftStick)
-            {
-                inspTitle.Text = "左摇杆方向";
-                inspSubTag.Text = hasPreset ? $"预设：{preset!.Name}" : "无可用预设";
-                inspSubTag.ForeColor = AccentCyan;
-                leftStickInspector.Enabled = hasPreset;
-                leftStickModeCombo.SelectedIndex = hasPreset ? (int)preset!.EffectiveLeftStick : 0;
-            }
-            else if (sel.Kind == CanvasTargetKind.RightStick)
-            {
-                inspTitle.Text = "右摇杆方向";
-                inspSubTag.Text = hasPreset ? $"预设：{preset!.Name}" : "无可用预设";
-                inspSubTag.ForeColor = AccentCyan;
-                rightStickInspector.Enabled = hasPreset;
-                rightStickEnableCheck.Checked = hasPreset && preset!.UseReadingSticks;
             }
             else
             {
@@ -895,7 +855,9 @@ internal sealed class SettingsForm : Form
             2 => BindingAction.PreviousPage,
             3 => BindingAction.NextPage,
             4 => BindingAction.LeftClick,
-            _ => BindingAction.PreviousPage
+            5 => BindingAction.MovePointer,
+            6 => BindingAction.ScrollPage,
+            _ => throw new ArgumentOutOfRangeException(nameof(idx))
         };
         MutateSelectedPreset(preset =>
         {
@@ -906,18 +868,22 @@ internal sealed class SettingsForm : Form
 
     private void CaptureShortcutForSelected()
     {
-        if (canvas.Selected.Kind != CanvasTargetKind.Button || SelectedPreset is null)
+        if (canvas.Selected.Kind != CanvasTargetKind.Button || SelectedPreset is not { } selected)
             return;
         var btn = canvas.Selected.Button;
+        Shortcut? initial = selected.Bindings.TryGetValue(btn, out var current) && current.Action == BindingAction.Keyboard
+            ? current.Shortcut : null;
         setEditingBindings(true);
         try
         {
-            if (ShortcutCapture.Read(this) is { } shortcut)
+            if (ShortcutCapture.Read(this, initial) is { } shortcut)
             {
                 MutateSelectedPreset(preset =>
                 {
                     ButtonVibration? existingVib = preset.Bindings.TryGetValue(btn, out var old) ? old.Vibration : null;
-                    return preset with { Bindings = preset.Bindings.SetItem(btn, new(BindingAction.Keyboard, shortcut, existingVib)) };
+                    var trigger = initial.HasValue ? old.Trigger : KeyTrigger.Hold;
+                    return preset with { Bindings = preset.Bindings.SetItem(btn,
+                        new(BindingAction.Keyboard, shortcut, existingVib, trigger)) };
                 });
             }
             else
@@ -931,12 +897,32 @@ internal sealed class SettingsForm : Form
         }
     }
 
+    private void OnKeyTriggerChanged()
+    {
+        if (updatingUi || canvas.Selected.Kind != CanvasTargetKind.Button || keyTriggerPicker.SelectedIndex < 0)
+            return;
+        var button = canvas.Selected.Button;
+        var trigger = (KeyTrigger)keyTriggerPicker.SelectedIndex;
+        MutateSelectedPreset(preset => preset.Bindings.TryGetValue(button, out var binding) &&
+            binding.Action == BindingAction.Keyboard
+                ? preset with { Bindings = preset.Bindings.SetItem(button, binding with { Trigger = trigger }) }
+                : preset);
+    }
+
     private void ClearSelectedBinding()
     {
         if (canvas.Selected.Kind != CanvasTargetKind.Button)
             return;
         var btn = canvas.Selected.Button;
-        MutateSelectedPreset(preset => preset with { Bindings = preset.Bindings.Remove(btn) });
+        MutateSelectedPreset(preset =>
+        {
+            if (!preset.Bindings.TryGetValue(btn, out var binding) || binding.Action == BindingAction.Vibration)
+                return preset;
+            var vibration = binding.EffectiveVibration(btn);
+            return preset with { Bindings = vibration.Target == VibrationTarget.None
+                ? preset.Bindings.Remove(btn)
+                : preset.Bindings.SetItem(btn, new(BindingAction.Vibration, Vibration: vibration)) };
+        });
     }
 
     private void ResetSelectedBinding()
@@ -959,8 +945,11 @@ internal sealed class SettingsForm : Form
         var btn = canvas.Selected.Button;
         MutateSelectedPreset(preset =>
         {
-            if (!preset.Bindings.TryGetValue(btn, out var binding))
-                return preset;
+            bool exists = preset.Bindings.TryGetValue(btn, out var binding);
+            if (!exists)
+                binding = new(BindingAction.Vibration, Vibration: new(VibrationTarget.None));
+            if (binding.Action == BindingAction.Vibration && target == VibrationTarget.None)
+                return preset with { Bindings = preset.Bindings.Remove(btn) };
             var prev = binding.EffectiveVibration(btn);
             var nextVib = prev with { Target = target };
             return preset with { Bindings = preset.Bindings.SetItem(btn, binding with { Vibration = nextVib }) };
@@ -1007,26 +996,6 @@ internal sealed class SettingsForm : Form
         });
     }
 
-    private void OnLeftStickModeChanged()
-    {
-        if (updatingUi)
-            return;
-        var mode = (LeftStickMode)leftStickModeCombo.SelectedIndex;
-        MutateSelectedPreset(preset => preset with { LeftStick = mode });
-    }
-
-    private void OnRightStickToggled()
-    {
-        if (updatingUi)
-            return;
-        bool enabled = rightStickEnableCheck.Checked;
-        MutateSelectedPreset(preset => preset with
-        {
-            UseReadingSticks = enabled,
-            LeftStick = preset.LeftStick ?? preset.EffectiveLeftStick
-        });
-    }
-
     private void SyncTriggerThreshold(int value)
     {
         if (updatingUi)
@@ -1036,22 +1005,6 @@ internal sealed class SettingsForm : Form
         {
             triggerInlineNum.Value = value;
             globalTriggerNum.Value = value;
-        }
-        finally
-        {
-            updatingUi = false;
-        }
-        footerStatus.Text = "有未保存的改动（点击「保存设置」生效）。";
-    }
-
-    private void SyncGlobalNumeric(NumericUpDown? peer, NumericUpDown source)
-    {
-        if (updatingUi || peer is null)
-            return;
-        updatingUi = true;
-        try
-        {
-            peer.Value = source.Value;
         }
         finally
         {

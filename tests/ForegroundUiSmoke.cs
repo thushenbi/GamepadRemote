@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using KindleController;
 using KindleController.Core;
+using Binding = KindleController.Core.Binding;
 using Shortcut = KindleController.Core.Shortcut;
 
 internal static class ForegroundUiSmoke
@@ -21,7 +22,9 @@ internal static class ForegroundUiSmoke
         var io = new TestInput(windowsIo);
         var loop = new ControllerLoop(io);
         var settings = new Preferences { ActivePreset = MappingPreset.Defaults[1].Id };
-        var arrows = settings.CurrentPreset! with { LeftStick = LeftStickMode.ArrowKeys };
+        var arrows = settings.CurrentPreset! with { Bindings = settings.CurrentPreset!.Bindings
+            .Add(Buttons.LeftStickUp, Binding.Key(0x26, trigger: KeyTrigger.Repeat))
+            .Add(Buttons.LeftStickRight, Binding.Key(0x27, trigger: KeyTrigger.Repeat)) };
         double time = 0;
         var held = new Pad(Buttons.A | Buttons.B, LT: 200, RT: 200);
 
@@ -66,15 +69,54 @@ internal static class ForegroundUiSmoke
             var diagonal = new Pad(0, LX: 24000, LY: 24000);
             Tick(diagonal);
             Tick(diagonal, 1000);
-            int[] keys = [int.Parse(ReadLine(first)), int.Parse(ReadLine(first))];
-            if (!keys.Order().SequenceEqual([0x26, 0x27]) || GetAsyncKeyState(0x26) >= 0 || GetAsyncKeyState(0x27) >= 0)
+            int[] keys = Enumerable.Range(0, 4).Select(_ => int.Parse(ReadLine(first))).Order().ToArray();
+            if (!keys.SequenceEqual([0x26, 0x26, 0x27, 0x27]) || GetAsyncKeyState(0x26) >= 0 || GetAsyncKeyState(0x27) >= 0)
                 throw new InvalidOperationException("斜推左摇杆时方向上键、方向右键未同时保持按下");
             Tick(default);
             if (GetAsyncKeyState(0x26) < 0 || GetAsyncKeyState(0x27) < 0)
                 throw new InvalidOperationException("左摇杆回中后方向键未释放");
+
+            var heldShortcut = new Binding(BindingAction.Keyboard, new(0, Keys: [0xA3, 0x76]), Trigger: KeyTrigger.Hold);
+            settings = settings with { Presets = settings.Presets.SetItem(1, arrows with
+            {
+                Bindings = arrows.Bindings.SetItem(Buttons.X, heldShortcut)
+                    .SetItem(Buttons.Y, Binding.Key(0xA3, trigger: KeyTrigger.Hold))
+            }) };
+            loop.ClearMapping();
+            Tick(default);
+            Tick(new Pad(Buttons.X));
+            Tick(new Pad(Buttons.X | Buttons.Y));
+            if (GetAsyncKeyState(0xA3) >= 0 || GetAsyncKeyState(0x76) >= 0 || GetAsyncKeyState(0xA2) < 0)
+                throw new InvalidOperationException("组合键未保持右 Ctrl 和 F7");
+            Tick(new Pad(Buttons.Y));
+            if (GetAsyncKeyState(0xA3) >= 0 || GetAsyncKeyState(0x76) < 0)
+                throw new InvalidOperationException("松开组合键时错误释放了另一映射仍依赖的右 Ctrl");
+            Tick(default);
+            if (GetAsyncKeyState(0xA3) < 0)
+                throw new InvalidOperationException("松开最后一个手柄键后右 Ctrl 未释放");
+
             settings = new Preferences { ActivePreset = MappingPreset.Defaults[1].Id };
             using var second = StartReceiver("手柄前台测试 B");
-            try { CheckReceiver(second); }
+            try
+            {
+                CheckReceiver(second);
+                var preset = settings.CurrentPreset!;
+                settings = settings with { Presets = settings.Presets.SetItem(1, preset with
+                {
+                    Bindings = preset.Bindings.SetItem(Buttons.LT, Binding.Key(0x75, trigger: KeyTrigger.Repeat))
+                }) };
+                loop.ClearMapping();
+                Tick(default);
+                var trigger = new Pad(0, LT: 200);
+                Tick(trigger);
+                Tick(trigger, 300);
+                int[] repeated = [int.Parse(ReadLine(second)), int.Parse(ReadLine(second))];
+                if (!repeated.SequenceEqual([0x75, 0x75]) || GetAsyncKeyState(0x75) >= 0)
+                    throw new InvalidOperationException("扳机连发未重复发送 F6 并保持按下");
+                Tick(default);
+                if (GetAsyncKeyState(0x75) < 0)
+                    throw new InvalidOperationException("松开扳机后连发键未释放");
+            }
             finally { CloseReceiver(second); }
         }
         finally
@@ -82,7 +124,7 @@ internal static class ForegroundUiSmoke
             loop.Stop();
             CloseReceiver(first);
         }
-        Console.WriteLine("通过  Windows 前台窗口收到正确按键，左摇杆斜推保持按下、回中释放");
+        Console.WriteLine("通过  Windows 前台按键、摇杆和扳机连发、重叠组合键保持与释放");
         return 0;
     }
 
@@ -131,7 +173,8 @@ internal static class ForegroundUiSmoke
         public Pad? Read(int slot) => slot == 0 ? Pad : null;
         public bool Send(InputKind kind, int x, int y) => throw new InvalidOperationException();
         public bool ReleasePendingInput() => io.ReleasePendingInput();
-        public bool SetArrowKeys(ArrowKeys arrows) => io.SetArrowKeys(arrows);
+        public bool SetHeldKeys(IReadOnlyList<ushort>? keys = null, IReadOnlySet<ushort>? repeats = null) =>
+            io.SetHeldKeys(keys, repeats);
         public bool SetVibration(int slot, ushort left, ushort right) => true;
         public ITriggerController? FindTriggerController() => null;
         public bool SendShortcut(Shortcut shortcut)

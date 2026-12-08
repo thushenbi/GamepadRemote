@@ -52,7 +52,7 @@ public interface IControllerIo
     bool Send(InputKind kind, int x = 0, int y = 0);
     bool SendShortcut(Shortcut shortcut);
     bool ReleasePendingInput();
-    bool SetArrowKeys(ArrowKeys arrows);
+    bool SetHeldKeys(IReadOnlyList<ushort>? keys = null, IReadOnlySet<ushort>? repeats = null);
     bool SetVibration(int slot, ushort left, ushort right);
 }
 
@@ -104,7 +104,7 @@ public sealed class ControllerLoop(IControllerIo io)
 
         if (suspended)
         {
-            io.SetArrowKeys(ArrowKeys.None);
+            io.SetHeldKeys();
             StopVibration();
             slot = null;
             mappedTriggerController = null;
@@ -132,16 +132,17 @@ public sealed class ControllerLoop(IControllerIo io)
         bool hasBackgroundTriggerDevice = triggerDevice is { SupportsBackgroundVibration: true };
         int? triggerSlot = hasBackgroundTriggerDevice ? triggerDevice!.XInputSlot : null;
         bool checkOtherSlots = hasBackgroundTriggerDevice && triggerSlot is null;
+        int? previousGripSlot = slot;
         Pad? gripPad = ReadGrip(now, focus.HasValue || canPreview, canPreview && preview.HasValue, checkOtherSlots);
         // Wireless GameInput devices can omit the slot while XInput still provides live background readings.
-        bool useTriggerInput = hasBackgroundTriggerDevice &&
-            (triggerSlot is int index ? slot != index : slot is null || hasOtherXInputSlots);
-        if (useTriggerInput != lastUseTriggerInput)
+        bool useTriggerInput = triggerPad.HasValue && (gripPad is null || hasBackgroundTriggerDevice &&
+            (triggerSlot is int index ? slot != index : slot is null || hasOtherXInputSlots));
+        if (useTriggerInput != lastUseTriggerInput || (!useTriggerInput && previousGripSlot.HasValue && previousGripSlot != slot))
         {
             ClearMapping();
             lastUseTriggerInput = useTriggerInput;
         }
-        Pad? pad = useTriggerInput ? triggerPad : gripPad ?? triggerPad;
+        Pad? pad = useTriggerInput ? triggerPad : gripPad;
         var previewResult = canPreview && preview is { } request
             ? TryPreview(request, now, triggerPad.HasValue ? triggerController : null) : PreviewResult.None;
 
@@ -151,7 +152,7 @@ public sealed class ControllerLoop(IControllerIo io)
 
         if (pad is not Pad state || (focus is null && !canPreview))
         {
-            io.SetArrowKeys(ArrowKeys.None);
+            ClearMapping();
             return Status();
         }
 
@@ -170,9 +171,10 @@ public sealed class ControllerLoop(IControllerIo io)
             return Status();
         }
 
-        var arrows = focus is Focus arrowTarget && actions.Arrows != ArrowKeys.None && io.StillForeground(arrowTarget)
-            ? actions.Arrows : ArrowKeys.None;
-        if (!io.SetArrowKeys(arrows))
+        bool hasKeyboardFocus = actions.HeldKeys is not null &&
+            focus is Focus keyTarget && io.StillForeground(keyTarget);
+        if (!io.SetHeldKeys(hasKeyboardFocus ? actions.HeldKeys : null,
+            hasKeyboardFocus ? actions.RepeatedKeys : null))
         {
             ClearMapping();
             return Status(actions.Counting);
@@ -205,6 +207,8 @@ public sealed class ControllerLoop(IControllerIo io)
             AccumulateAll(actions.PageVibrations);
         if (actions.Click && SendAction(InputKind.Click))
             AccumulateAll(actions.ClickVibrations);
+        if (canPreview || focus.HasValue)
+            AccumulateAll(actions.Vibrations);
         if (actions.Shortcuts is { } shortcuts)
         {
             foreach (var action in shortcuts)
@@ -355,7 +359,7 @@ public sealed class ControllerLoop(IControllerIo io)
         mapping.Reset();
         StopVibration();
         io.ReleasePendingInput();
-        io.SetArrowKeys(ArrowKeys.None);
+        io.SetHeldKeys();
     }
 
     private void StopVibration()

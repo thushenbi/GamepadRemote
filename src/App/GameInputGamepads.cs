@@ -167,7 +167,7 @@ internal sealed unsafe class GameInputGamepads(nint input, bool bundled) : IDisp
                 if ((Buttons & native) != 0)
                     mapped |= button;
             }
-            return new(mapped, Trigger(LeftTrigger), Trigger(RightTrigger), Axis(LeftX), Axis(LeftY), Axis(RightY));
+            return new(mapped, Trigger(LeftTrigger), Trigger(RightTrigger), Axis(LeftX), Axis(LeftY), Axis(RightY), Axis(RightX));
         }
 
         private static byte Trigger(float value) => (byte)Math.Round(Math.Clamp(value, 0, 1) * byte.MaxValue);

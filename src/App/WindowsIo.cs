@@ -7,14 +7,13 @@ namespace KindleController;
 internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControllerIo, IDisposable
 {
     private static readonly int InputSize = Marshal.SizeOf<Native.Input>();
-    private static readonly (ArrowKeys Direction, ushort Key, ushort Scan)[] ArrowCodes =
+    private static readonly (ushort Key, ushort Scan)[] ArrowCodes =
     [
-        (ArrowKeys.Left, 0x25, 0x4B), (ArrowKeys.Up, 0x26, 0x48),
-        (ArrowKeys.Right, 0x27, 0x4D), (ArrowKeys.Down, 0x28, 0x50)
+        (0x25, 0x4B), (0x26, 0x48), (0x27, 0x4D), (0x28, 0x50)
     ];
     private readonly Lazy<GameInputGamepads?> gameInput = new(() => GameInputGamepads.Open(log));
     private Native.Input[]? pendingRelease;
-    private ArrowKeys heldArrows;
+    private readonly List<ushort> heldKeys = [];
 
     public Focus? Foreground() => windows.Foreground();
     public bool StillForeground(Focus focus) => windows.IsCurrent(focus);
@@ -33,7 +32,7 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
     {
         uint result = Native.XInputGetState((uint)slot, out var state);
         if (result == 0)
-            return new((Buttons)state.Buttons, state.LT, state.RT, state.LX, state.LY, state.RY);
+            return new((Buttons)state.Buttons, state.LT, state.RT, state.LX, state.LY, state.RY, state.RX);
         if (result != 1167)
             log.Limited($"XInputGetState 返回 {result}");
         return null;
@@ -56,48 +55,56 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
 
     public bool SendShortcut(Shortcut shortcut)
     {
-        foreach (var (direction, key, _) in ArrowCodes)
-            if (shortcut.Key == key && (heldArrows & direction) != 0)
-                return false;
-        return SendBatch(ShortcutEvents(shortcut));
+        var keys = shortcut.OutputKeys();
+        if (heldKeys.Contains(keys[^1]))
+            return false;
+        return SendBatch(ShortcutEvents(keys.Where(key => !heldKeys.Contains(key)).ToArray()));
     }
 
-    public bool SetArrowKeys(ArrowKeys arrows) =>
-        UpdateArrowKeys(heldArrows & ~arrows, release: true) && UpdateArrowKeys(arrows & ~heldArrows, release: false);
-
-    private bool UpdateArrowKeys(ArrowKeys changed, bool release)
+    public bool SetHeldKeys(IReadOnlyList<ushort>? keys = null, IReadOnlySet<ushort>? repeats = null)
     {
-        if (changed == ArrowKeys.None)
+        if (heldKeys.Count == 0 && keys is null)
             return true;
 
-        foreach (var (direction, _, scan) in ArrowCodes)
-        {
-            if ((changed & direction) == 0)
-                continue;
+        var desired = keys ?? [];
 
-            // KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY, with KEYEVENTF_KEYUP on release.
-            var input = new Native.Input
-            {
-                Type = 1, Data = new() { Keyboard = new() { Scan = scan, Flags = release ? 0xBu : 0x9u } }
-            };
-            if (Write([input]) == 0)
+        var releasing = heldKeys.AsEnumerable().Reverse().Where(key => !desired.Contains(key)).ToArray();
+        if (releasing.Length != 0)
+        {
+            int sent = (int)Write(releasing.Select(key => HeldKey(key, release: true)).ToArray());
+            for (int i = 0; i < sent; i++)
+                heldKeys.Remove(releasing[i]);
+            if (sent != releasing.Length)
                 return false;
-            heldArrows ^= direction;
         }
-        return true;
+
+        var pressing = desired.Where(key => !heldKeys.Contains(key)).Distinct().ToArray();
+        if (pressing.Length != 0)
+        {
+            int pressed = (int)Write(pressing.Select(key => HeldKey(key, release: false)).ToArray());
+            heldKeys.AddRange(pressing.AsSpan(0, pressed));
+            if (pressed != pressing.Length)
+                return false;
+        }
+        if (repeats is null)
+            return true;
+        var repeated = repeats.Where(key => heldKeys.Contains(key) && !pressing.Contains(key))
+            .Select(key => HeldKey(key, release: false)).ToArray();
+        return repeated.Length == 0 || Write(repeated) == repeated.Length;
     }
 
-    internal static Native.Input[] ShortcutEvents(Shortcut shortcut)
+    private static Native.Input HeldKey(ushort key, bool release)
     {
-        var keys = new List<ushort>(4);
-        if ((shortcut.Modifiers & Modifiers.Control) != 0)
-            keys.Add(0xA2); // Left Control
-        if ((shortcut.Modifiers & Modifiers.Alt) != 0)
-            keys.Add(0xA4); // Left Alt
-        if ((shortcut.Modifiers & Modifiers.Shift) != 0)
-            keys.Add(0xA0); // Left Shift
-        keys.Add(shortcut.Key);
+        foreach (var (arrow, scan) in ArrowCodes)
+            if (key == arrow)
+                return new() { Type = 1, Data = new() { Keyboard = new() { Scan = scan, Flags = release ? 0xBu : 0x9u } } };
+        return Key(key, release);
+    }
 
+    internal static Native.Input[] ShortcutEvents(Shortcut shortcut) => ShortcutEvents(shortcut.OutputKeys());
+
+    private static Native.Input[] ShortcutEvents(IReadOnlyList<ushort> keys)
+    {
         var events = new Native.Input[keys.Count * 2];
         for (int i = 0; i < keys.Count; i++)
         {

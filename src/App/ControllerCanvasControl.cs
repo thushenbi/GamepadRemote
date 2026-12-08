@@ -9,13 +9,11 @@ internal enum CanvasViewMode { Mapping, Vibration }
 
 internal enum CanvasMotorZone { None, LeftTrigger, RightTrigger, LeftGrip, RightGrip }
 
-internal enum CanvasTargetKind { Global, Button, LeftStick, RightStick }
+internal enum CanvasTargetKind { Global, Button }
 
 internal readonly record struct CanvasSelection(CanvasTargetKind Kind, Buttons Button = 0)
 {
     public static CanvasSelection Global => new(CanvasTargetKind.Global);
-    public static CanvasSelection LeftStick => new(CanvasTargetKind.LeftStick);
-    public static CanvasSelection RightStick => new(CanvasTargetKind.RightStick);
     public static CanvasSelection ForButton(Buttons button) => new(CanvasTargetKind.Button, button);
 }
 
@@ -39,7 +37,9 @@ internal sealed class ControllerCanvasControl : Control
     internal static readonly Color CyanMotor = Color.FromArgb(34, 211, 238);
     internal static readonly Color AmberMotor = Color.FromArgb(245, 158, 11);
     internal static readonly Color SkyMotor = Color.FromArgb(56, 189, 248);
-    internal static readonly Color PurpleMotor = Color.FromArgb(168, 85, 247);
+    private static readonly Color LeftGripMotor = Color.FromArgb(168, 85, 247);
+    private static readonly Color RightGripMotor = Color.FromArgb(244, 63, 135);
+    private static readonly Color BothGripsMotor = Color.FromArgb(224, 160, 245);
     internal static readonly Color GrayMotor = Color.FromArgb(75, 88, 112);
 
     private sealed record SlotLayout(
@@ -57,8 +57,8 @@ internal sealed class ControllerCanvasControl : Control
     [
         (CanvasMotorZone.LeftTrigger, new(281, 46, 56, 36), "LT马达", CyanMotor),
         (CanvasMotorZone.RightTrigger, new(523, 46, 56, 36), "RT马达", AmberMotor),
-        (CanvasMotorZone.LeftGrip, new(226, 296, 50, 74), "左握把", PurpleMotor),
-        (CanvasMotorZone.RightGrip, new(584, 296, 50, 74), "右握把", PurpleMotor)
+        (CanvasMotorZone.LeftGrip, new(226, 296, 50, 74), "左握把", LeftGripMotor),
+        (CanvasMotorZone.RightGrip, new(584, 296, 50, 74), "右握把", RightGripMotor)
     ];
 
     private readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 16 };
@@ -352,7 +352,9 @@ internal sealed class ControllerCanvasControl : Control
         VibrationTarget.LeftTrigger => CyanMotor,
         VibrationTarget.RightTrigger => AmberMotor,
         VibrationTarget.BothTriggers => SkyMotor,
-        VibrationTarget.LeftGrip or VibrationTarget.RightGrip or VibrationTarget.BothGrips => PurpleMotor,
+        VibrationTarget.LeftGrip => LeftGripMotor,
+        VibrationTarget.RightGrip => RightGripMotor,
+        VibrationTarget.BothGrips => BothGripsMotor,
         _ => GrayMotor
     };
 
@@ -467,14 +469,15 @@ internal sealed class ControllerCanvasControl : Control
         DrawRoundButton(g, Buttons.View, 386, 186, 13, "⧉", null);
         DrawRoundButton(g, Buttons.Menu, 474, 186, 13, "☰", null);
 
-        // Left Stick (ring = LeftStick direction, center = L3)
-        DrawStick(g, CanvasSelection.LeftStick, Buttons.L3, 304, 186, 32, "L3");
+        DrawStick(g, Buttons.L3, 304, 186, 32, "L3");
 
         // D-Pad (4 directional hotspots)
         DrawDpad(g, 362, 256);
 
-        // Right Stick (ring = RightStick direction, center = R3)
-        DrawStick(g, CanvasSelection.RightStick, Buttons.R3, 498, 256, 30, "R3");
+        DrawStick(g, Buttons.R3, 498, 256, 30, "R3");
+        foreach (var slot in Slots)
+            if ((slot.Selection.Button & StickDirections.All) != 0)
+                DrawRoundButton(g, slot.Selection.Button, slot.Anchor.X, slot.Anchor.Y, 8, slot.ShortName[^1].ToString(), null);
 
         // ABXY face buttons
         DrawRoundButton(g, Buttons.Y, 558, 154, 16, "Y", Color.FromArgb(250, 204, 21));
@@ -592,23 +595,21 @@ internal sealed class ControllerCanvasControl : Control
         g.DrawString(caption, font, textBrush, motor.Bounds, sf);
     }
 
-    private void DrawStick(Graphics g, CanvasSelection stickSel, Buttons clickButton, float cx, float cy, float radius, string label)
+    private void DrawStick(Graphics g, Buttons clickButton, float cx, float cy, float radius, string label)
     {
         var btnSel = CanvasSelection.ForButton(clickButton);
-        bool stickFocused = selected == stickSel || hovered == stickSel;
         bool btnFocused = selected == btnSel || hovered == btnSel || SlotUsesMotor(btnSel, hoveredMotor);
         var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(clickButton);
 
-        Color ringColor = stickFocused ? SkyMotor :
-            btnFocused ? SkyMotor :
+        Color ringColor = btnFocused ? SkyMotor :
             (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(62, 76, 102));
 
         using var wellBrush = new SolidBrush(Color.FromArgb(17, 22, 34));
-        using var wellPen = new Pen(ringColor, stickFocused || btnFocused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.2f : 1.5f);
+        using var wellPen = new Pen(ringColor, btnFocused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.2f : 1.5f);
         g.FillEllipse(wellBrush, cx - radius, cy - radius, radius * 2, radius * 2);
         g.DrawEllipse(wellPen, cx - radius, cy - radius, radius * 2, radius * 2);
 
-        float capR = radius * 0.7f;
+        float capR = radius * 0.62f;
         using var capGrad = new LinearGradientBrush(new RectangleF(cx - capR, cy - capR, capR * 2, capR * 2),
             Color.FromArgb(52, 65, 88), Color.FromArgb(22, 29, 43), 135f);
         g.FillEllipse(capGrad, cx - capR, cy - capR, capR * 2, capR * 2);
@@ -750,17 +751,15 @@ internal sealed class ControllerCanvasControl : Control
         using var font = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
         float y = 493f;
         float x = 14f;
-        (Color Col, string Text)[] items =
+        VibrationTarget[] targets =
         [
-            (CyanMotor, "左扳机"),
-            (AmberMotor, "右扳机"),
-            (SkyMotor, "双扳机"),
-            (PurpleMotor, "握把"),
-            (GrayMotor, "无震动")
+            VibrationTarget.LeftTrigger, VibrationTarget.RightTrigger, VibrationTarget.BothTriggers,
+            VibrationTarget.LeftGrip, VibrationTarget.RightGrip, VibrationTarget.BothGrips, VibrationTarget.None
         ];
-        foreach (var (col, text) in items)
+        foreach (var target in targets)
         {
-            using var dot = new SolidBrush(col);
+            string text = ShortTargetName(target);
+            using var dot = new SolidBrush(ColorForTarget(target));
             g.FillEllipse(dot, x, y - 4, 8, 8);
             x += 12;
             using var tb = new SolidBrush(TextMuted);
@@ -776,16 +775,6 @@ internal sealed class ControllerCanvasControl : Control
 
     private (Color Accent, bool IsMapped, bool HasVibration, bool Unsupported) GetSlotVisualMeta(SlotLayout slot)
     {
-        if (slot.Selection.Kind == CanvasTargetKind.LeftStick)
-        {
-            bool mapped = preset is not null && preset.EffectiveLeftStick != LeftStickMode.Disabled;
-            return (SkyMotor, mapped, false, false);
-        }
-        if (slot.Selection.Kind == CanvasTargetKind.RightStick)
-        {
-            bool mapped = preset is not null && preset.UseReadingSticks;
-            return (SkyMotor, mapped, false, false);
-        }
         if (slot.Selection.Kind == CanvasTargetKind.Button)
         {
             bool mapped = preset is not null && preset.Bindings.ContainsKey(slot.Selection.Button);
@@ -797,22 +786,6 @@ internal sealed class ControllerCanvasControl : Control
 
     private string FormatSlotText(SlotLayout slot)
     {
-        if (slot.Selection.Kind == CanvasTargetKind.LeftStick)
-        {
-            string mode = preset?.EffectiveLeftStick switch
-            {
-                LeftStickMode.Mouse => "鼠标移动",
-                LeftStickMode.ArrowKeys => "方向键",
-                _ => "未绑定"
-            };
-            return viewMode == CanvasViewMode.Vibration ? $"{slot.ShortName} · 无震动" : $"{slot.ShortName} → {mode}";
-        }
-        if (slot.Selection.Kind == CanvasTargetKind.RightStick)
-        {
-            string mode = preset is { UseReadingSticks: true } ? "页面滚动" : "未绑定";
-            return viewMode == CanvasViewMode.Vibration ? $"{slot.ShortName} · 无震动" : $"{slot.ShortName} → {mode}";
-        }
-
         var btn = slot.Selection.Button;
         if (viewMode == CanvasViewMode.Vibration)
         {
@@ -849,7 +822,10 @@ internal sealed class ControllerCanvasControl : Control
         BindingAction.NextPage => "下一页",
         BindingAction.LeftClick => "左键单击",
         BindingAction.Keyboard => ShortcutCapture.Display(binding.Shortcut),
-        _ => "未绑定"
+        BindingAction.Vibration => "仅震动",
+        BindingAction.MovePointer => "移动鼠标",
+        BindingAction.ScrollPage => "滚动页面",
+        _ => throw new ArgumentOutOfRangeException(nameof(binding))
     };
 
     private static void DrawCenteredText(Graphics g, string text, Font font, Color color, RectangleF bounds)
@@ -876,27 +852,35 @@ internal sealed class ControllerCanvasControl : Control
         const float lw = 166f, lh = 30f;
         const float leftX = 12f, rightX = VirtualWidth - lw - 12f;
 
+        RectangleF Column(int index, int side) => new(side < 0 ? leftX : rightX, 34 + index * 36, lw, lh);
+        SlotLayout Direction(Buttons button, string name, float x, float y, int index, int side) =>
+            new(CanvasSelection.ForButton(button), name, new(x, y), Column(index, side), new(x - 8, y - 8, 16, 16), side);
+
         return
         [
-            // Left column (8)
-            new(CanvasSelection.ForButton(Buttons.LT), "LT", new(309, 34), new(leftX, 34, lw, lh), new(272, 24, 74, 22), -1),
-            new(CanvasSelection.ForButton(Buttons.LB), "LB", new(272, 104), new(leftX, 80, lw, lh), new(264, 92, 86, 24), -1),
-            new(CanvasSelection.ForButton(Buttons.L3), "L3", new(284, 186), new(leftX, 126, lw, lh), new(284, 166, 40, 40), -1),
-            new(CanvasSelection.LeftStick, "左摇杆", new(274, 198), new(leftX, 172, lw, lh), new(272, 154, 64, 64), -1),
-            new(CanvasSelection.ForButton(Buttons.Up), "十字↑", new(362, 234), new(leftX, 222, lw, lh), new(353, 230, 18, 18), -1),
-            new(CanvasSelection.ForButton(Buttons.Left), "十字←", new(340, 256), new(leftX, 268, lw, lh), new(336, 247, 18, 18), -1),
-            new(CanvasSelection.ForButton(Buttons.Right), "十字→", new(384, 256), new(leftX, 314, lw, lh), new(370, 247, 18, 18), -1),
-            new(CanvasSelection.ForButton(Buttons.Down), "十字↓", new(362, 278), new(leftX, 360, lw, lh), new(353, 264, 18, 18), -1),
+            new(CanvasSelection.ForButton(Buttons.LT), "LT", new(309, 34), Column(0, -1), new(272, 24, 74, 22), -1),
+            new(CanvasSelection.ForButton(Buttons.LB), "LB", new(272, 104), Column(1, -1), new(264, 92, 86, 24), -1),
+            new(CanvasSelection.ForButton(Buttons.L3), "L3", new(284, 186), Column(2, -1), new(289, 171, 30, 30), -1),
+            Direction(Buttons.LeftStickUp, "左摇杆↑", 304, 160, 3, -1),
+            Direction(Buttons.LeftStickLeft, "左摇杆←", 278, 186, 4, -1),
+            Direction(Buttons.LeftStickRight, "左摇杆→", 330, 186, 5, -1),
+            Direction(Buttons.LeftStickDown, "左摇杆↓", 304, 212, 6, -1),
+            new(CanvasSelection.ForButton(Buttons.Up), "十字↑", new(362, 234), Column(7, -1), new(353, 230, 18, 18), -1),
+            new(CanvasSelection.ForButton(Buttons.Left), "十字←", new(340, 256), Column(8, -1), new(336, 247, 18, 18), -1),
+            new(CanvasSelection.ForButton(Buttons.Right), "十字→", new(384, 256), Column(9, -1), new(370, 247, 18, 18), -1),
+            new(CanvasSelection.ForButton(Buttons.Down), "十字↓", new(362, 278), Column(10, -1), new(353, 264, 18, 18), -1),
 
-            // Right column (8)
-            new(CanvasSelection.ForButton(Buttons.RT), "RT", new(551, 34), new(rightX, 34, lw, lh), new(514, 24, 74, 22), 1),
-            new(CanvasSelection.ForButton(Buttons.RB), "RB", new(588, 104), new(rightX, 80, lw, lh), new(510, 92, 86, 24), 1),
-            new(CanvasSelection.ForButton(Buttons.Y), "Y", new(570, 154), new(rightX, 126, lw, lh), new(542, 138, 32, 32), 1),
-            new(CanvasSelection.ForButton(Buttons.B), "B", new(604, 186), new(rightX, 172, lw, lh), new(574, 170, 32, 32), 1),
-            new(CanvasSelection.ForButton(Buttons.A), "A", new(570, 218), new(rightX, 222, lw, lh), new(542, 202, 32, 32), 1),
-            new(CanvasSelection.ForButton(Buttons.X), "X", new(526, 200), new(rightX, 268, lw, lh), new(510, 170, 32, 32), 1),
-            new(CanvasSelection.ForButton(Buttons.R3), "R3", new(518, 256), new(rightX, 314, lw, lh), new(478, 236, 40, 40), 1),
-            new(CanvasSelection.RightStick, "右摇杆", new(526, 268), new(rightX, 360, lw, lh), new(468, 226, 60, 60), 1),
+            new(CanvasSelection.ForButton(Buttons.RT), "RT", new(551, 34), Column(0, 1), new(514, 24, 74, 22), 1),
+            new(CanvasSelection.ForButton(Buttons.RB), "RB", new(588, 104), Column(1, 1), new(510, 92, 86, 24), 1),
+            new(CanvasSelection.ForButton(Buttons.Y), "Y", new(570, 154), Column(2, 1), new(542, 138, 32, 32), 1),
+            new(CanvasSelection.ForButton(Buttons.B), "B", new(604, 186), Column(3, 1), new(574, 170, 32, 32), 1),
+            new(CanvasSelection.ForButton(Buttons.A), "A", new(570, 218), Column(4, 1), new(542, 202, 32, 32), 1),
+            new(CanvasSelection.ForButton(Buttons.X), "X", new(526, 200), Column(5, 1), new(510, 170, 32, 32), 1),
+            new(CanvasSelection.ForButton(Buttons.R3), "R3", new(518, 256), Column(6, 1), new(483, 241, 30, 30), 1),
+            Direction(Buttons.RightStickUp, "右摇杆↑", 498, 231, 7, 1),
+            Direction(Buttons.RightStickLeft, "右摇杆←", 473, 256, 8, 1),
+            Direction(Buttons.RightStickRight, "右摇杆→", 523, 256, 9, 1),
+            Direction(Buttons.RightStickDown, "右摇杆↓", 498, 281, 10, 1),
 
             // Bottom center (2)
             new(CanvasSelection.ForButton(Buttons.View), "View", new(386, 199), new(258, 428, 162, lh), new(372, 172, 28, 28), 0),
