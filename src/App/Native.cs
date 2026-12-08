@@ -16,6 +16,8 @@ internal static class Native
     internal static extern bool UnhookWinEvent(nint hook);
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern uint SendInput(uint count, [In] Input[] inputs, int size);
+    [DllImport("user32.dll")]
+    internal static extern uint MapVirtualKey(uint code, uint mapType);
 
     [DllImport("xinput1_4.dll")]
     internal static extern uint XInputGetState(uint index, out XInputState state);

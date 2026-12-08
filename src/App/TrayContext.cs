@@ -208,6 +208,10 @@ internal sealed class TrayContext : ApplicationContext
 
         bool needsTriggers = settings.CurrentPreset?.NeedsTriggerController(settings.VibrationMode)
             ?? settings.VibrationMode == VibrationMode.Triggers;
+        bool settingsOpen = form is { Visible: true };
+        int targetInterval = settingsOpen ? 40 : 100;
+        if (refresh.Interval != targetInterval)
+            refresh.Interval = targetInterval;
         form?.ShowStatus(
             needsTriggers && status.TriggerConnected ? "已连接（支持扳机马达）" :
                 needsTriggers && status.Slot.HasValue ? "已连接（仅握把马达可用）" :

@@ -14,6 +14,7 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
     private readonly Lazy<GameInputGamepads?> gameInput = new(() => GameInputGamepads.Open(log));
     private Native.Input[]? pendingRelease;
     private readonly List<ushort> heldKeys = [];
+    private MouseButtonFlags heldMouse;
 
     public Focus? Foreground() => windows.Foreground();
     public bool StillForeground(Focus focus) => windows.IsCurrent(focus);
@@ -46,6 +47,8 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
         Native.Input[] events = kind switch
         {
             InputKind.Click => [Mouse(0x0002), Mouse(0x0004)],
+            InputKind.RightClick => [Mouse(0x0008), Mouse(0x0010)],
+            InputKind.MiddleClick => [Mouse(0x0020), Mouse(0x0040)],
             InputKind.Move => [Mouse(0x0001, x, y)],
             InputKind.Wheel => [Mouse(0x0800, wheel: x * 120)],
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
@@ -91,6 +94,41 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
         var repeated = repeats.Where(key => heldKeys.Contains(key) && !pressing.Contains(key))
             .Select(key => HeldKey(key, release: false)).ToArray();
         return repeated.Length == 0 || Write(repeated) == repeated.Length;
+    }
+
+    public bool SetHeldMouse(MouseButtonFlags buttons = MouseButtonFlags.None)
+    {
+        if (heldMouse == buttons)
+            return true;
+        var releasing = heldMouse & ~buttons;
+        if (releasing != MouseButtonFlags.None)
+        {
+            var events = new List<Native.Input>(3);
+            var releasedFlags = new List<MouseButtonFlags>(3);
+            if ((releasing & MouseButtonFlags.Left) != 0) { events.Add(Mouse(0x0004)); releasedFlags.Add(MouseButtonFlags.Left); }
+            if ((releasing & MouseButtonFlags.Right) != 0) { events.Add(Mouse(0x0010)); releasedFlags.Add(MouseButtonFlags.Right); }
+            if ((releasing & MouseButtonFlags.Middle) != 0) { events.Add(Mouse(0x0040)); releasedFlags.Add(MouseButtonFlags.Middle); }
+            int sent = (int)Write(events.ToArray());
+            for (int i = 0; i < sent; i++)
+                heldMouse &= ~releasedFlags[i];
+            if (sent != events.Count)
+                return false;
+        }
+        var pressing = buttons & ~heldMouse;
+        if (pressing != MouseButtonFlags.None)
+        {
+            var events = new List<Native.Input>(3);
+            var pressedFlags = new List<MouseButtonFlags>(3);
+            if ((pressing & MouseButtonFlags.Left) != 0) { events.Add(Mouse(0x0002)); pressedFlags.Add(MouseButtonFlags.Left); }
+            if ((pressing & MouseButtonFlags.Right) != 0) { events.Add(Mouse(0x0008)); pressedFlags.Add(MouseButtonFlags.Right); }
+            if ((pressing & MouseButtonFlags.Middle) != 0) { events.Add(Mouse(0x0020)); pressedFlags.Add(MouseButtonFlags.Middle); }
+            int sent = (int)Write(events.ToArray());
+            for (int i = 0; i < sent; i++)
+                heldMouse |= pressedFlags[i];
+            if (sent != events.Count)
+                return false;
+        }
+        return true;
     }
 
     private static Native.Input HeldKey(ushort key, bool release)
@@ -164,7 +202,8 @@ internal sealed class WindowsIo(WindowDetector windows, LocalLog log) : IControl
         bool extended = key is >= 0x21 and <= 0x28 or 0x2C or 0x2D or 0x2E or
             0x5B or 0x5C or 0x5D or 0x6F or 0x90 or 0xA3 or 0xA5;
         uint flags = (extended ? 1u : 0u) | (release ? 2u : 0u);
-        return new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Flags = flags } } };
+        ushort scan = (ushort)(Native.MapVirtualKey(key, 0) & 0xFF);
+        return new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Scan = scan, Flags = flags } } };
     }
 
     private static Native.Input Mouse(uint flags, int x = 0, int y = 0, int wheel = 0) =>

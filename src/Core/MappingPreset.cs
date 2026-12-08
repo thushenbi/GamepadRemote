@@ -37,8 +37,21 @@ public readonly record struct Shortcut(ushort Key, Modifiers Modifiers = Modifie
     }
 }
 
-public enum BindingAction { Keyboard, PreviousPage, NextPage, LeftClick, Vibration, MovePointer, ScrollPage }
+public enum BindingAction
+{
+    Keyboard, PreviousPage, NextPage, LeftClick, Vibration, MovePointer, ScrollPage,
+    RightClick, MiddleClick, WheelUp, WheelDown
+}
 public enum KeyTrigger { Once, Hold, Repeat }
+
+[Flags]
+public enum MouseButtonFlags
+{
+    None = 0,
+    Left = 1,
+    Right = 2,
+    Middle = 4
+}
 
 public enum VibrationTarget
 {
@@ -100,9 +113,18 @@ public readonly record struct Binding(BindingAction Action, Shortcut Shortcut = 
     public static Binding Key(ushort key, ButtonVibration? vibration = null, KeyTrigger trigger = KeyTrigger.Once) =>
         new(BindingAction.Keyboard, new(key), vibration, trigger);
 
+    [JsonIgnore] public bool SupportsTrigger =>
+        Action is BindingAction.Keyboard or BindingAction.LeftClick or BindingAction.RightClick
+            or BindingAction.MiddleClick or BindingAction.WheelUp or BindingAction.WheelDown;
+
+    [JsonIgnore] public bool SupportsHold =>
+        Action is BindingAction.Keyboard or BindingAction.LeftClick or BindingAction.RightClick
+            or BindingAction.MiddleClick;
+
     [JsonIgnore] public bool IsValid =>
         (Action == BindingAction.Keyboard ? Shortcut.IsValid : Enum.IsDefined(Action) && Shortcut == default) &&
-        Enum.IsDefined(Trigger) && (Trigger == KeyTrigger.Once || Action == BindingAction.Keyboard) &&
+        Enum.IsDefined(Trigger) &&
+        (Trigger == KeyTrigger.Once || (Trigger == KeyTrigger.Hold ? SupportsHold : SupportsTrigger)) &&
         (Action != BindingAction.Vibration || Vibration is { Target: not VibrationTarget.None }) &&
         (!Vibration.HasValue || Vibration.Value.IsValid);
 

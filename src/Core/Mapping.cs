@@ -28,9 +28,12 @@ public readonly record struct ShortcutAction(Shortcut Shortcut, Buttons Source, 
 
 public readonly record struct Actions(Page Page = Page.None, IReadOnlyList<VibrationRequest>? PageVibrations = null,
     bool Click = false, IReadOnlyList<VibrationRequest>? ClickVibrations = null,
+    bool RightClick = false, IReadOnlyList<VibrationRequest>? RightClickVibrations = null,
+    bool MiddleClick = false, IReadOnlyList<VibrationRequest>? MiddleClickVibrations = null,
     int X = 0, int Y = 0, int Wheel = 0,
     bool Exit = false, bool Counting = false, IReadOnlyList<ShortcutAction>? Shortcuts = null,
     IReadOnlyList<ushort>? HeldKeys = null, IReadOnlySet<ushort>? RepeatedKeys = null,
+    MouseButtonFlags HeldMouse = MouseButtonFlags.None,
     IReadOnlyList<VibrationRequest>? Vibrations = null);
 
 public sealed class Mapping
@@ -46,6 +49,28 @@ public sealed class Mapping
     private double xRemainder, yRemainder, scrollRemainder, lastTime;
     private Stick leftStick, rightStick;
     private readonly Dictionary<ushort, double> nextRepeat = [];
+    private readonly Dictionary<BindingAction, double> nextActionRepeat = [];
+
+    public static Buttons ActiveInputs(Pad pad, Preferences preferences)
+    {
+        var down = pad.Buttons;
+        if (pad.LT >= preferences.TriggerThreshold)
+            down |= Buttons.LT;
+        if (pad.RT >= preferences.TriggerThreshold)
+            down |= Buttons.RT;
+        double lx = Normalize(pad.LX), ly = Normalize(pad.LY), rx = Normalize(pad.RX), ry = Normalize(pad.RY);
+        double leftThreshold = Math.Clamp(preferences.LeftDeadZone / 100d + 0.12, 0.35, 0.68);
+        double rightThreshold = Math.Clamp(preferences.RightDeadZone / 100d + 0.12, 0.35, 0.68);
+        if (lx <= -leftThreshold) down |= Buttons.LeftStickLeft;
+        else if (lx >= leftThreshold) down |= Buttons.LeftStickRight;
+        if (ly <= -leftThreshold) down |= Buttons.LeftStickDown;
+        else if (ly >= leftThreshold) down |= Buttons.LeftStickUp;
+        if (rx <= -rightThreshold) down |= Buttons.RightStickLeft;
+        else if (rx >= rightThreshold) down |= Buttons.RightStickRight;
+        if (ry <= -rightThreshold) down |= Buttons.RightStickDown;
+        else if (ry >= rightThreshold) down |= Buttons.RightStickUp;
+        return down;
+    }
 
     public Actions Step(Pad pad, bool inForeground, bool enabled, double time, Preferences preferences)
     {
@@ -99,6 +124,7 @@ public sealed class Mapping
         {
             leftStick = rightStick = default;
             nextRepeat.Clear();
+            nextActionRepeat.Clear();
             xRemainder = yRemainder = scrollRemainder = 0;
         }
         double lx = Normalize(pad.LX), ly = Normalize(pad.LY), rx = Normalize(pad.RX), ry = Normalize(pad.RY);
@@ -126,13 +152,18 @@ public sealed class Mapping
         pendingChordButtons &= down;
         held = down;
 
-        bool previous = false, next = false, click = false;
-        List<VibrationRequest>? previousVibrations = null, nextVibrations = null, clickVibrations = null;
+        bool previous = false, next = false, click = false, rightClick = false, middleClick = false;
+        List<VibrationRequest>? previousVibrations = null, nextVibrations = null;
+        List<VibrationRequest>? clickVibrations = null, rightClickVibrations = null, middleClickVibrations = null;
         List<VibrationRequest>? vibrations = null;
         List<ShortcutAction>? shortcuts = null;
         List<ushort>? heldKeys = null;
         HashSet<ushort>? repeatTargets = null;
-        double x = 0, y = 0, wheel = 0;
+        HashSet<BindingAction>? actionRepeatTargets = null;
+        MouseButtonFlags heldMouse = MouseButtonFlags.None;
+        double moveLx = 0, moveLy = 0, moveRx = 0, moveRy = 0;
+        double wheel = 0;
+        int discreteWheel = 0;
         foreach (var (button, binding) in preset.Bindings)
         {
             bool active = (((button & ExitButtons) == 0 ? down : pressed) & button) != 0;
@@ -149,11 +180,95 @@ public sealed class Mapping
                     if (active && vibration.Target != VibrationTarget.None)
                         (nextVibrations ??= []).Add(new(button, vibration));
                     break;
-                case BindingAction.LeftClick when (pressed & button) != 0:
-                    click = true;
-                    if (vibration.Target != VibrationTarget.None)
-                        (clickVibrations ??= []).Add(new(button, vibration));
+                case BindingAction.LeftClick:
+                case BindingAction.RightClick:
+                case BindingAction.MiddleClick:
+                {
+                    var mouseBtn = binding.Action switch
+                    {
+                        BindingAction.LeftClick => MouseButtonFlags.Left,
+                        BindingAction.RightClick => MouseButtonFlags.Right,
+                        _ => MouseButtonFlags.Middle
+                    };
+                    if (binding.Trigger == KeyTrigger.Hold)
+                    {
+                        if ((down & ~holdBlocked & button) != 0)
+                            heldMouse |= mouseBtn;
+                        if ((newlyPressed & button) != 0 && vibration.Target != VibrationTarget.None)
+                            (vibrations ??= []).Add(new(button, vibration));
+                    }
+                    else if (binding.Trigger == KeyTrigger.Repeat)
+                    {
+                        if ((down & ~holdBlocked & button) != 0)
+                            (actionRepeatTargets ??= []).Add(binding.Action);
+                        if ((newlyPressed & button) != 0)
+                        {
+                            if (binding.Action == BindingAction.LeftClick)
+                            {
+                                click = true;
+                                if (vibration.Target != VibrationTarget.None)
+                                    (clickVibrations ??= []).Add(new(button, vibration));
+                            }
+                            else if (binding.Action == BindingAction.RightClick)
+                            {
+                                rightClick = true;
+                                if (vibration.Target != VibrationTarget.None)
+                                    (rightClickVibrations ??= []).Add(new(button, vibration));
+                            }
+                            else
+                            {
+                                middleClick = true;
+                                if (vibration.Target != VibrationTarget.None)
+                                    (middleClickVibrations ??= []).Add(new(button, vibration));
+                            }
+                        }
+                    }
+                    else if ((pressed & button) != 0)
+                    {
+                        if (binding.Action == BindingAction.LeftClick)
+                        {
+                            click = true;
+                            if (vibration.Target != VibrationTarget.None)
+                                (clickVibrations ??= []).Add(new(button, vibration));
+                        }
+                        else if (binding.Action == BindingAction.RightClick)
+                        {
+                            rightClick = true;
+                            if (vibration.Target != VibrationTarget.None)
+                                (rightClickVibrations ??= []).Add(new(button, vibration));
+                        }
+                        else
+                        {
+                            middleClick = true;
+                            if (vibration.Target != VibrationTarget.None)
+                                (middleClickVibrations ??= []).Add(new(button, vibration));
+                        }
+                    }
                     break;
+                }
+                case BindingAction.WheelUp:
+                case BindingAction.WheelDown:
+                {
+                    int delta = binding.Action == BindingAction.WheelUp ? 1 : -1;
+                    if (binding.Trigger == KeyTrigger.Repeat)
+                    {
+                        if ((down & ~holdBlocked & button) != 0)
+                            (actionRepeatTargets ??= []).Add(binding.Action);
+                        if ((newlyPressed & button) != 0)
+                        {
+                            discreteWheel += delta;
+                            if (vibration.Target != VibrationTarget.None)
+                                (vibrations ??= []).Add(new(button, vibration));
+                        }
+                    }
+                    else if ((pressed & button) != 0)
+                    {
+                        discreteWheel += delta;
+                        if (vibration.Target != VibrationTarget.None)
+                            (vibrations ??= []).Add(new(button, vibration));
+                    }
+                    break;
+                }
                 case BindingAction.Keyboard when binding.Trigger != KeyTrigger.Once:
                     if ((down & ~holdBlocked & button) != 0)
                     {
@@ -175,27 +290,44 @@ public sealed class Mapping
                 case BindingAction.ScrollPage when active:
                     bool left = (button & StickDirections.Left) != 0;
                     bool vertical = (button & StickDirections.Vertical) != 0;
-                    double axis = left ? (vertical ? ly : lx) : (vertical ? ry : rx);
-                    double deadZone = left ? leftDeadZone : rightDeadZone;
                     if (binding.Action == BindingAction.ScrollPage)
                     {
-                        wheel += Math.Sign(axis) * Scale(Math.Abs(axis), deadZone) * preferences.ScrollSpeed * elapsed;
+                        double dir = button is Buttons.LeftStickUp or Buttons.RightStickUp ? 1d : -1d;
+                        wheel += dir * preferences.ScrollSpeed * elapsed;
                     }
                     else
                     {
-                        double length = left ? Math.Sqrt(lx * lx + ly * ly) : Math.Sqrt(rx * rx + ry * ry);
-                        double speed = Scale(length, deadZone);
-                        double distance = axis / length * speed * speed * preferences.MouseSpeed * elapsed;
-                        if (vertical)
-                            y -= distance;
+                        if (left)
+                        {
+                            if (vertical) moveLy = ly;
+                            else moveLx = lx;
+                        }
                         else
-                            x += distance;
+                        {
+                            if (vertical) moveRy = ry;
+                            else moveRx = rx;
+                        }
                     }
                     if ((newlyPressed & button) != 0 && vibration.Target != VibrationTarget.None)
                         (vibrations ??= []).Add(new(button, vibration));
                     break;
             }
         }
+
+        double x = 0, y = 0;
+        if (moveLx != 0 || moveLy != 0)
+        {
+            double len = Math.Sqrt(moveLx * moveLx + moveLy * moveLy);
+            x += moveLx / len * preferences.MouseSpeed * elapsed;
+            y -= moveLy / len * preferences.MouseSpeed * elapsed;
+        }
+        if (moveRx != 0 || moveRy != 0)
+        {
+            double len = Math.Sqrt(moveRx * moveRx + moveRy * moveRy);
+            x += moveRx / len * preferences.MouseSpeed * elapsed;
+            y -= moveRy / len * preferences.MouseSpeed * elapsed;
+        }
+
         HashSet<ushort>? repeatedKeys = null;
         if (repeatTargets is null)
         {
@@ -217,6 +349,35 @@ public sealed class Mapping
                 }
             }
         }
+
+        if (actionRepeatTargets is null)
+        {
+            nextActionRepeat.Clear();
+        }
+        else
+        {
+            foreach (var action in nextActionRepeat.Keys)
+                if (!actionRepeatTargets.Contains(action))
+                    nextActionRepeat.Remove(action);
+            foreach (var action in actionRepeatTargets)
+            {
+                if (!nextActionRepeat.TryGetValue(action, out double due))
+                    nextActionRepeat[action] = time + RepeatDelay;
+                else if (time >= due)
+                {
+                    switch (action)
+                    {
+                        case BindingAction.LeftClick: click = true; break;
+                        case BindingAction.RightClick: rightClick = true; break;
+                        case BindingAction.MiddleClick: middleClick = true; break;
+                        case BindingAction.WheelUp: discreteWheel += 1; break;
+                        case BindingAction.WheelDown: discreteWheel -= 1; break;
+                    }
+                    nextActionRepeat[action] = time + RepeatInterval;
+                }
+            }
+        }
+
         var page = Page.None;
         if (!initializing && !pageBlocked && previous != next)
             page = previous ? Page.Previous : Page.Next;
@@ -231,9 +392,11 @@ public sealed class Mapping
         Accumulate(ref xRemainder, x);
         Accumulate(ref yRemainder, y);
         Accumulate(ref scrollRemainder, wheel);
-        return new(page, pageVibrations, click, clickVibrations, TakeWhole(ref xRemainder),
-            TakeWhole(ref yRemainder), TakeWhole(ref scrollRemainder), Shortcuts: shortcuts,
-            HeldKeys: heldKeys, RepeatedKeys: repeatedKeys, Vibrations: vibrations);
+        return new(page, pageVibrations, click, clickVibrations,
+            rightClick, rightClickVibrations, middleClick, middleClickVibrations,
+            TakeWhole(ref xRemainder), TakeWhole(ref yRemainder),
+            TakeWhole(ref scrollRemainder) + discreteWheel, Shortcuts: shortcuts,
+            HeldKeys: heldKeys, RepeatedKeys: repeatedKeys, HeldMouse: heldMouse, Vibrations: vibrations);
     }
 
     public void Reset()
@@ -243,8 +406,6 @@ public sealed class Mapping
     }
 
     private static double Normalize(short value) => value / (value < 0 ? 32768d : 32767d);
-    private static double Scale(double value, double deadZone) =>
-        (Math.Min(1, value) - deadZone) / (1 - deadZone);
 
     private struct Stick
     {

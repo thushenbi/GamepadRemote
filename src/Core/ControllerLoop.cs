@@ -2,7 +2,8 @@ namespace KindleController.Core;
 
 public readonly record struct Focus(nint Window, uint Process, long Version);
 public readonly record struct LoopStatus(int? Slot, bool Foreground, bool Counting, bool Exit = false,
-    bool TriggerConnected = false, PreviewResult Preview = PreviewResult.None, bool BackgroundTriggers = false);
+    bool TriggerConnected = false, PreviewResult Preview = PreviewResult.None, bool BackgroundTriggers = false,
+    Buttons PressedButtons = 0);
 
 public readonly record struct RumbleState(ushort LeftGrip = 0, ushort RightGrip = 0,
     ushort LeftTrigger = 0, ushort RightTrigger = 0)
@@ -41,7 +42,7 @@ public readonly record struct VibrationEffect(VibrationTarget Target, int Percen
 }
 
 public enum PreviewResult { None, Started, ZeroStrength, NoController, Failed }
-public enum InputKind { Previous, Next, Click, Move, Wheel }
+public enum InputKind { Previous, Next, Click, Move, Wheel, RightClick, MiddleClick }
 
 public interface IControllerIo
 {
@@ -53,6 +54,7 @@ public interface IControllerIo
     bool SendShortcut(Shortcut shortcut);
     bool ReleasePendingInput();
     bool SetHeldKeys(IReadOnlyList<ushort>? keys = null, IReadOnlySet<ushort>? repeats = null);
+    bool SetHeldMouse(MouseButtonFlags buttons = MouseButtonFlags.None);
     bool SetVibration(int slot, ushort left, ushort right);
 }
 
@@ -105,6 +107,7 @@ public sealed class ControllerLoop(IControllerIo io)
         if (suspended)
         {
             io.SetHeldKeys();
+            io.SetHeldMouse();
             StopVibration();
             slot = null;
             mappedTriggerController = null;
@@ -143,12 +146,13 @@ public sealed class ControllerLoop(IControllerIo io)
             lastUseTriggerInput = useTriggerInput;
         }
         Pad? pad = useTriggerInput ? triggerPad : gripPad;
+        Buttons livePressed = canPreview && pad is Pad livePad ? Mapping.ActiveInputs(livePad, settings) : 0;
         var previewResult = canPreview && preview is { } request
             ? TryPreview(request, now, triggerPad.HasValue ? triggerController : null) : PreviewResult.None;
 
         LoopStatus Status(bool counting = false, bool exit = false, bool? foreground = null) =>
             new(slot, foreground ?? focus.HasValue, counting, exit, triggerPad.HasValue, previewResult,
-                triggerPad.HasValue && triggerController is { SupportsBackgroundVibration: true });
+                triggerPad.HasValue && triggerController is { SupportsBackgroundVibration: true }, livePressed);
 
         if (pad is not Pad state || (focus is null && !canPreview))
         {
@@ -175,6 +179,14 @@ public sealed class ControllerLoop(IControllerIo io)
             focus is Focus keyTarget && io.StillForeground(keyTarget);
         if (!io.SetHeldKeys(hasKeyboardFocus ? actions.HeldKeys : null,
             hasKeyboardFocus ? actions.RepeatedKeys : null))
+        {
+            ClearMapping();
+            return Status(actions.Counting);
+        }
+
+        bool hasMouseFocus = actions.HeldMouse != MouseButtonFlags.None &&
+            focus is Focus mouseTarget && io.StillForeground(mouseTarget);
+        if (!io.SetHeldMouse(hasMouseFocus ? actions.HeldMouse : MouseButtonFlags.None))
         {
             ClearMapping();
             return Status(actions.Counting);
@@ -207,6 +219,10 @@ public sealed class ControllerLoop(IControllerIo io)
             AccumulateAll(actions.PageVibrations);
         if (actions.Click && SendAction(InputKind.Click))
             AccumulateAll(actions.ClickVibrations);
+        if (actions.RightClick && SendAction(InputKind.RightClick))
+            AccumulateAll(actions.RightClickVibrations);
+        if (actions.MiddleClick && SendAction(InputKind.MiddleClick))
+            AccumulateAll(actions.MiddleClickVibrations);
         if (canPreview || focus.HasValue)
             AccumulateAll(actions.Vibrations);
         if (actions.Shortcuts is { } shortcuts)
@@ -360,6 +376,7 @@ public sealed class ControllerLoop(IControllerIo io)
         StopVibration();
         io.ReleasePendingInput();
         io.SetHeldKeys();
+        io.SetHeldMouse();
     }
 
     private void StopVibration()

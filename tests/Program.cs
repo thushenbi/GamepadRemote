@@ -71,6 +71,7 @@ internal static class Tests
             ("左右修饰键保留在组合键中并按原顺序发送", SidedKeys),
             ("按住保持在松开、切换预设、失焦、暂停、断开和退出时释放", HeldShortcuts),
             ("扳机的触发一次、按住保持和按住连发各自输出正确的按键事件", TriggerModes),
+            ("鼠标右键、中键、滚轮上下及鼠标按住保持与连发", MouseActionsAndTriggers),
             ("无键鼠输出的手柄键可以单独触发一次震动", VibrationWithoutOutput),
             ("本机 x64 互操作结构大小与原生接口一致", NativeLayout)
         ];
@@ -522,7 +523,9 @@ internal static class Tests
         Equal(0, map.Step(default, true, true, 30, Defaults).X);
         var normal = map.Step(new(0, LX: 32767), true, true, 40, Defaults);
         Equal(9, normal.X);
-        var faster = map.Step(new(0, LX: 32767), true, true, 50, Defaults with { MouseSpeed = 1800 });
+        var halfTilt = map.Step(new(0, LX: 20000), true, true, 50, Defaults);
+        Equal(9, halfTilt.X);
+        var faster = map.Step(new(0, LX: 32767), true, true, 60, Defaults with { MouseSpeed = 1800 });
         Equal(18, faster.X);
     }
 
@@ -629,7 +632,7 @@ internal static class Tests
         Equal(4, Counts(32767, 4));
         Equal(-4, Counts(-32768, 4));
         Equal(8, Counts(32767, 8));
-        True(Counts(20000, 4) is > 0 and < 4);
+        Equal(4, Counts(20000, 4));
     }
 
     private static void Click()
@@ -1204,6 +1207,57 @@ internal static class Tests
         }
     }
 
+    private static void MouseActionsAndTriggers()
+    {
+        var preset = Defaults.Presets[2] with
+        {
+            Bindings = Defaults.Presets[2].Bindings
+                .Add(Buttons.A, new(BindingAction.RightClick, Trigger: KeyTrigger.Once))
+                .Add(Buttons.B, new(BindingAction.MiddleClick, Trigger: KeyTrigger.Hold))
+                .Add(Buttons.X, new(BindingAction.LeftClick, Trigger: KeyTrigger.Repeat))
+                .Add(Buttons.Up, new(BindingAction.WheelUp, Trigger: KeyTrigger.Once))
+                .Add(Buttons.Down, new(BindingAction.WheelDown, Trigger: KeyTrigger.Repeat))
+        };
+        True(preset.IsValid);
+        True(!new Binding(BindingAction.WheelUp, Trigger: KeyTrigger.Hold).IsValid);
+
+        var sim = new Simulation { Settings = Defaults with { Presets = [preset], ActivePreset = preset.Id } };
+        sim.Step();
+        sim.Step(new(Buttons.A));
+        Equal(InputKind.RightClick, sim.Io.Inputs.Single());
+        sim.Step();
+
+        sim.Step(new(Buttons.B));
+        Equal(MouseButtonFlags.Middle, sim.Io.HeldMouse);
+        sim.Step(new(Buttons.B), 200);
+        Equal(MouseButtonFlags.Middle, sim.Io.HeldMouse);
+        sim.Io.Focus = null;
+        sim.Step(new(Buttons.B));
+        Equal(MouseButtonFlags.None, sim.Io.HeldMouse);
+        sim.Io.Focus = new(1, 5, 2);
+        sim.Step();
+
+        sim.Step(new(Buttons.X));
+        Equal(2, sim.Io.Inputs.Count);
+        Equal(InputKind.Click, sim.Io.Inputs[^1]);
+        sim.Step(new(Buttons.X), 299);
+        Equal(2, sim.Io.Inputs.Count);
+        sim.Step(new(Buttons.X), 1);
+        Equal(3, sim.Io.Inputs.Count);
+        Equal(InputKind.Click, sim.Io.Inputs[^1]);
+        sim.Step();
+
+        sim.Step(new(Buttons.Up));
+        Equal((InputKind.Wheel, 1), sim.Io.WheelEvents.Single());
+        sim.Step();
+
+        sim.Step(new(Buttons.Down));
+        Equal((InputKind.Wheel, -1), sim.Io.WheelEvents[^1]);
+        sim.Step(new(Buttons.Down), 300);
+        Equal(3, sim.Io.WheelEvents.Count);
+        Equal((InputKind.Wheel, -1), sim.Io.WheelEvents[^1]);
+    }
+
     private static void VibrationWithoutOutput()
     {
         var sim = new Simulation();
@@ -1299,11 +1353,13 @@ internal static class Tests
         internal Focus? Focus = new(1, 5, 1);
         internal readonly Pad?[] Pads = [default(Pad), null, null, null];
         internal readonly List<InputKind> Inputs = [];
+        internal readonly List<(InputKind Kind, int Delta)> WheelEvents = [];
         internal readonly List<Shortcut> Shortcuts = [];
         internal readonly List<(int Slot, ushort Left, ushort Right)> Motors = [];
         internal bool StillCurrent = true, InputReady = true, SendSuccessful = true;
         internal ushort[] HeldKeys = [];
         internal ushort[] RepeatedKeys = [];
+        internal MouseButtonFlags HeldMouse;
         internal Shortcut? FailedShortcut;
         internal SimulatedTriggerController? TriggerController;
         internal int Reads;
@@ -1316,6 +1372,8 @@ internal static class Tests
         public bool Send(InputKind kind, int x, int y)
         {
             Inputs.Add(kind);
+            if (kind == InputKind.Wheel)
+                WheelEvents.Add((kind, x));
             return SendSuccessful;
         }
 
@@ -1324,6 +1382,11 @@ internal static class Tests
         {
             HeldKeys = keys?.Distinct().ToArray() ?? [];
             RepeatedKeys = repeats?.ToArray() ?? [];
+            return true;
+        }
+        public bool SetHeldMouse(MouseButtonFlags buttons = MouseButtonFlags.None)
+        {
+            HeldMouse = buttons;
             return true;
         }
         public bool SendShortcut(Shortcut shortcut)

@@ -175,6 +175,8 @@ internal static class ForegroundUiSmoke
         public bool ReleasePendingInput() => io.ReleasePendingInput();
         public bool SetHeldKeys(IReadOnlyList<ushort>? keys = null, IReadOnlySet<ushort>? repeats = null) =>
             io.SetHeldKeys(keys, repeats);
+        public bool SetHeldMouse(MouseButtonFlags buttons = MouseButtonFlags.None) =>
+            io.SetHeldMouse(buttons);
         public bool SetVibration(int slot, ushort left, ushort right) => true;
         public ITriggerController? FindTriggerController() => null;
         public bool SendShortcut(Shortcut shortcut)

@@ -61,6 +61,19 @@ internal static class PresetUiSmoke
         form.SelectButtonForTest(Buttons.A);
         FindButton(form, "试震当前按键").PerformClick();
         Capture("real-app-both-grips.png");
+
+        form.SetViewModeForTest(CanvasViewMode.Mapping);
+        form.SelectButtonForTest(Buttons.X);
+        InDialog<ShortcutCapture>(() => Find<Button>(form, b => b.AccessibleName == "录入按键…").PerformClick(), dialog =>
+        {
+            dialog.ClickVirtualKeyForTest(0xA2); // Left Ctrl
+            dialog.ClickVirtualKeyForTest(0x43); // C
+            Application.DoEvents();
+            using var bmp = new Bitmap(dialog.Width, dialog.Height);
+            dialog.DrawToBitmap(bmp, new Rectangle(0, 0, dialog.Width, dialog.Height));
+            bmp.Save(Path.Combine(outputDir, "real-app-picker.png"), System.Drawing.Imaging.ImageFormat.Png);
+            FindButton(dialog, "取消").PerformClick();
+        });
         return 0;
     }
 
@@ -95,23 +108,24 @@ internal static class PresetUiSmoke
                 foreach (var (button, key) in new[] { (Buttons.LeftStickRight, Keys.Right), (Buttons.RightStickUp, Keys.W), (Buttons.LT, Keys.F6) })
                 {
                     settings.SelectButtonForTest(button);
-                    var actions = Find<ComboBox>(settings, control => control.AccessibleName == "按键动作");
-                    Require(actions.SelectedIndex == 0, "空白预设已绑定按键");
-                    InDialog<ShortcutCapture>(() => FindButton(settings, "录入按键…").PerformClick(), capture =>
+                    var mapBox = Find<Button>(settings, control => control.AccessibleName == "当前按键映射");
+                    Require(mapBox.Text.Contains("未绑定"), "空白预设已绑定按键");
+                    InDialog<ShortcutCapture>(() => Find<Button>(settings, b => b.AccessibleName == "录入按键…").PerformClick(), capture =>
                     {
                         var message = Message.Create(capture.Handle, 0x100, (nint)key, 0);
                         Require(capture.PreFilterMessage(ref message), "按键未接收键盘录入");
                         FindButton(capture, "确定").PerformClick();
                     });
-                    var triggers = Find<ComboBox>(settings, control => control.AccessibleName == "触发方式");
-                    Require(triggers.SelectedIndex == (int)KeyTrigger.Hold &&
-                        triggers.Items.Cast<string>().SequenceEqual(["触发一次", "按住保持", "按住连发"]), "键盘映射的触发方式不正确");
+                    var holdBtn = Find<Button>(settings, b => b.AccessibleName == "触发方式_按住保持");
+                    var repeatBtn = Find<Button>(settings, b => b.AccessibleName == "触发方式_按住连发");
+                    Require(holdBtn.Visible && repeatBtn.Visible && holdBtn.BackColor == Color.FromArgb(14, 165, 233),
+                        "键盘映射的默认触发方式不是按住保持");
                     if (button == Buttons.LT)
-                        triggers.SelectedIndex = (int)KeyTrigger.Repeat;
+                        repeatBtn.PerformClick();
                 }
 
                 settings.SelectButtonForTest(Buttons.X);
-                InDialog<ShortcutCapture>(() => FindButton(settings, "录入按键…").PerformClick(), capture =>
+                InDialog<ShortcutCapture>(() => Find<Button>(settings, b => b.AccessibleName == "当前按键映射").PerformClick(), capture =>
                 {
                     var key = Message.Create(capture.Handle, 0x100, (nint)Keys.Z, 0);
                     Require(capture.PreFilterMessage(ref key), "录入窗口未接收按键");
@@ -125,22 +139,26 @@ internal static class PresetUiSmoke
 
                 settings.SelectButtonForTest(Buttons.View);
                 Find<Button>(settings, button => button.AccessibleName == "震动目标_左握把").PerformClick();
-                settings.SelectButtonForTest(Buttons.Y);
-                InDialog<ShortcutCapture>(() => FindButton(settings, "录入按键…").PerformClick(), capture =>
+
+                // Test virtual mouse selection (RightClick + Hold)
+                settings.SelectButtonForTest(Buttons.R3);
+                InDialog<ShortcutCapture>(() => Find<Button>(settings, b => b.AccessibleName == "录入按键…").PerformClick(), capture =>
                 {
-                    var rightCtrlDown = Message.Create(capture.Handle, 0x100, (nint)Keys.ControlKey, 0x011D0000);
-                    var rightCtrlUp = Message.Create(capture.Handle, 0x101, (nint)Keys.ControlKey, 0x011D0000);
-                    Require(capture.PreFilterMessage(ref rightCtrlDown), "未录入右 Ctrl");
-                    Require(capture.PreFilterMessage(ref rightCtrlUp), "未接收右 Ctrl 松开");
-                    FindButton(capture, "＋ 按键录入…").PerformClick();
-                    var rightShift = Message.Create(capture.Handle, 0x100, (nint)Keys.ShiftKey, 0x00360000);
-                    Require(capture.PreFilterMessage(ref rightShift), "未逐键添加右 Shift");
-                    var keyChoices = Find<ComboBox>(capture, control => control.AccessibleName == "选择键盘按键");
-                    keyChoices.SelectedItem = keyChoices.Items.Cast<object>().Single(item => item.ToString() == "左 Win");
-                    FindButton(capture, "＋ 添加").PerformClick();
+                    capture.SelectActionForTest(BindingAction.RightClick);
                     FindButton(capture, "确定").PerformClick();
                 });
-                FindButton(settings, "保存设置").PerformClick();
+                Find<Button>(settings, b => b.AccessibleName == "触发方式_按住保持").PerformClick();
+
+                // Test virtual keyboard click-to-combine (Right Ctrl + Right Shift + Left Win)
+                settings.SelectButtonForTest(Buttons.Y);
+                InDialog<ShortcutCapture>(() => Find<Button>(settings, b => b.AccessibleName == "录入按键…").PerformClick(), capture =>
+                {
+                    capture.ClickVirtualKeyForTest(0xA3); // Right Ctrl
+                    capture.ClickVirtualKeyForTest(0xA1); // Right Shift
+                    capture.ClickVirtualKeyForTest(0x5B); // Left Win
+                    FindButton(capture, "确定").PerformClick();
+                });
+                Find<Button>(settings, b => b.AccessibleName == "保存设置").PerformClick();
 
                 var loaded = file.Load();
                 Require(loaded.ActivePreset == MappingPreset.Defaults[1].Id, "保存影响了当前预设");
@@ -150,7 +168,9 @@ internal static class PresetUiSmoke
                     "单键自定义震动未保存");
                 var heldBinding = loaded.Presets[2].Bindings[Buttons.Y];
                 Require(heldBinding.Trigger == KeyTrigger.Hold && heldBinding.Shortcut.OutputKeys().SequenceEqual(new ushort[] { 0xA3, 0xA1, 0x5B }),
-                    "逐键录入、列表选择和按住保持未保存");
+                    "虚拟键盘点选组合键和按住保持未保存");
+                Require(loaded.Presets[2].Bindings[Buttons.R3] is
+                    { Action: BindingAction.RightClick, Trigger: KeyTrigger.Hold }, "鼠标右键和按住保持未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.View] is
                     { Action: BindingAction.Vibration, Vibration.Target: VibrationTarget.LeftGrip }, "独立震动未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.LeftStickRight] == KindleController.Core.Binding.Key(0x27, trigger: KeyTrigger.Hold) &&
@@ -172,12 +192,12 @@ internal static class PresetUiSmoke
                 var picker = Find<ComboBox>(settings, control => control.AccessibleName == "编辑预设");
                 picker.SelectedIndex = 2;
                 settings.SelectButtonForTest(Buttons.LeftStickRight);
-                Require(Find<ComboBox>(settings, control => control.AccessibleName == "触发方式").SelectedIndex == (int)KeyTrigger.Hold,
+                Require(Find<Button>(settings, b => b.AccessibleName == "触发方式_按住保持").BackColor == Color.FromArgb(14, 165, 233),
                     "重新启动未恢复摇杆映射");
                 settings.SelectButtonForTest(Buttons.X);
                 Require(Find<CheckBox>(settings, cb => cb.AccessibleName == "单独调节震动参数").Checked,
                     "重新启动未恢复单键自定义震动参数");
-                var save = FindButton(settings, "保存设置");
+                var save = Find<Button>(settings, b => b.AccessibleName == "保存设置");
                 var delete = FindButton(settings, "删除");
                 EnterName(settings, "新建空白…", "新应用");
                 Require(picker.Items.Count == 4 && GetPresetItems(menu).Length == 3, "新预设在保存前已应用");
@@ -224,7 +244,7 @@ internal static class PresetUiSmoke
                 var settings = Application.OpenForms.OfType<SettingsForm>().Single();
                 Require(!FindButton(settings, "删除").Enabled, "没有预设时仍可删除预设");
                 EnterName(settings, "新建空白…", "重新开始");
-                FindButton(settings, "保存设置").PerformClick();
+                Find<Button>(settings, b => b.AccessibleName == "保存设置").PerformClick();
                 Require(file.Load().ActivePreset is null && GetPresetItems(menu).Length == 1, "新建后自动启用预设");
                 GetPresetItems(menu).Single().PerformClick();
                 var loaded = file.Load();

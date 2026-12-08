@@ -41,6 +41,7 @@ internal sealed class ControllerCanvasControl : Control
     private static readonly Color RightGripMotor = Color.FromArgb(244, 63, 135);
     private static readonly Color BothGripsMotor = Color.FromArgb(224, 160, 245);
     internal static readonly Color GrayMotor = Color.FromArgb(75, 88, 112);
+    private static readonly Color LivePressedAccent = Color.FromArgb(52, 211, 153);
 
     private sealed record SlotLayout(
         CanvasSelection Selection,
@@ -73,6 +74,7 @@ internal sealed class ControllerCanvasControl : Control
     private CanvasSelection selected = CanvasSelection.ForButton(Buttons.LT);
     private CanvasSelection? hovered;
     private CanvasMotorZone hoveredMotor = CanvasMotorZone.None;
+    private Buttons pressedButtons;
 
     private RumbleState pulsingRumble;
     private long pulseStartTick;
@@ -137,6 +139,16 @@ internal sealed class ControllerCanvasControl : Control
         triggersAvailable = hasTriggerHardware;
         Invalidate();
     }
+
+    public void SetPressedButtons(Buttons pressed)
+    {
+        if (pressedButtons == pressed)
+            return;
+        pressedButtons = pressed;
+        Invalidate();
+    }
+
+    private bool IsLivePressed(Buttons button) => (pressedButtons & button) != 0;
 
     public void PulseMotors(RumbleState rumble, int durationMs)
     {
@@ -362,6 +374,7 @@ internal sealed class ControllerCanvasControl : Control
     {
         foreach (var slot in Slots)
         {
+            bool livePressed = slot.Selection.Kind == CanvasTargetKind.Button && IsLivePressed(slot.Selection.Button);
             bool isFocused = slot.Selection == selected || slot.Selection == hovered ||
                 SlotUsesMotor(slot.Selection, hoveredMotor);
             var (accent, isMapped, hasVib, _) = GetSlotVisualMeta(slot);
@@ -370,7 +383,9 @@ internal sealed class ControllerCanvasControl : Control
             float edgeY = slot.Side == 0 ? slot.Pill.Top : slot.Pill.Top + slot.Pill.Height / 2f;
 
             Color lineCol;
-            if (isFocused)
+            if (livePressed)
+                lineCol = LivePressedAccent;
+            else if (isFocused)
                 lineCol = viewMode == CanvasViewMode.Vibration && hasVib ? accent : SkyMotor;
             else if (viewMode == CanvasViewMode.Vibration && hasVib)
                 lineCol = Color.FromArgb(165, accent);
@@ -379,8 +394,8 @@ internal sealed class ControllerCanvasControl : Control
             else
                 lineCol = Color.FromArgb(55, 72, 98);
 
-            using var pen = new Pen(lineCol, isFocused ? 2.1f : 1.25f);
-            if (!isMapped && !isFocused && viewMode == CanvasViewMode.Mapping)
+            using var pen = new Pen(lineCol, isFocused || livePressed ? 2.1f : 1.25f);
+            if (!isMapped && !isFocused && !livePressed && viewMode == CanvasViewMode.Mapping)
                 pen.DashStyle = DashStyle.Dot;
 
             if (slot.Side == 0)
@@ -426,8 +441,8 @@ internal sealed class ControllerCanvasControl : Control
         }
 
         // Trigger housings
-        DrawTriggerShell(g, 272, 32, 74, 62, activeMotors.LT, CyanMotor);
-        DrawTriggerShell(g, 514, 32, 74, 62, activeMotors.RT, AmberMotor);
+        DrawTriggerShell(g, 272, 32, 74, 62, activeMotors.LT || IsLivePressed(Buttons.LT), IsLivePressed(Buttons.LT) ? LivePressedAccent : CyanMotor);
+        DrawTriggerShell(g, 514, 32, 74, 62, activeMotors.RT || IsLivePressed(Buttons.RT), IsLivePressed(Buttons.RT) ? LivePressedAccent : AmberMotor);
 
         // Main ergonomic Xbox body
         using (var shell = CreateControllerShellPath())
@@ -521,14 +536,15 @@ internal sealed class ControllerCanvasControl : Control
     private void DrawBumper(Graphics g, Buttons button, RectangleF rect)
     {
         var sel = CanvasSelection.ForButton(button);
+        bool live = IsLivePressed(button);
         bool focused = selected == sel || hovered == sel || SlotUsesMotor(sel, hoveredMotor);
         var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(button);
-        Color stroke = focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(72, 86, 114));
+        Color stroke = live ? LivePressedAccent : focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(72, 86, 114));
 
         using var path = RoundedRect(rect, 9);
-        using var fill = new SolidBrush(focused ? PillBgActive : Color.FromArgb(36, 46, 64));
+        using var fill = new SolidBrush(live ? Color.FromArgb(24, 72, 62) : focused ? PillBgActive : Color.FromArgb(36, 46, 64));
         g.FillPath(fill, path);
-        using var pen = new Pen(stroke, focused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2f : 1.4f);
+        using var pen = new Pen(stroke, live || focused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.1f : 1.4f);
         g.DrawPath(pen, path);
 
         using var font = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -598,22 +614,23 @@ internal sealed class ControllerCanvasControl : Control
     private void DrawStick(Graphics g, Buttons clickButton, float cx, float cy, float radius, string label)
     {
         var btnSel = CanvasSelection.ForButton(clickButton);
+        bool live = IsLivePressed(clickButton);
         bool btnFocused = selected == btnSel || hovered == btnSel || SlotUsesMotor(btnSel, hoveredMotor);
         var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(clickButton);
 
-        Color ringColor = btnFocused ? SkyMotor :
+        Color ringColor = live ? LivePressedAccent : btnFocused ? SkyMotor :
             (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(62, 76, 102));
 
         using var wellBrush = new SolidBrush(Color.FromArgb(17, 22, 34));
-        using var wellPen = new Pen(ringColor, btnFocused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.2f : 1.5f);
+        using var wellPen = new Pen(ringColor, live || btnFocused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.2f : 1.5f);
         g.FillEllipse(wellBrush, cx - radius, cy - radius, radius * 2, radius * 2);
         g.DrawEllipse(wellPen, cx - radius, cy - radius, radius * 2, radius * 2);
 
         float capR = radius * 0.62f;
         using var capGrad = new LinearGradientBrush(new RectangleF(cx - capR, cy - capR, capR * 2, capR * 2),
-            Color.FromArgb(52, 65, 88), Color.FromArgb(22, 29, 43), 135f);
+            live ? Color.FromArgb(24, 92, 74) : Color.FromArgb(52, 65, 88), Color.FromArgb(22, 29, 43), 135f);
         g.FillEllipse(capGrad, cx - capR, cy - capR, capR * 2, capR * 2);
-        using var capPen = new Pen(btnFocused ? SkyMotor : Color.FromArgb(78, 95, 124), 1.4f);
+        using var capPen = new Pen(live ? LivePressedAccent : btnFocused ? SkyMotor : Color.FromArgb(78, 95, 124), 1.4f);
         g.DrawEllipse(capPen, cx - capR, cy - capR, capR * 2, capR * 2);
 
         using var font = new Font("Segoe UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -641,37 +658,39 @@ internal sealed class ControllerCanvasControl : Control
         foreach (var (btn, rect, glyph) in arms)
         {
             var sel = CanvasSelection.ForButton(btn);
+            bool live = IsLivePressed(btn);
             bool focused = selected == sel || hovered == sel || SlotUsesMotor(sel, hoveredMotor);
             var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(btn);
-            Color stroke = focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(72, 88, 114));
+            Color stroke = live ? LivePressedAccent : focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(72, 88, 114));
 
             using var path = RoundedRect(rect, 4);
-            using var fill = new SolidBrush(focused ? PillBgActive : Color.FromArgb(37, 48, 68));
+            using var fill = new SolidBrush(live ? Color.FromArgb(24, 72, 62) : focused ? PillBgActive : Color.FromArgb(37, 48, 68));
             g.FillPath(fill, path);
-            using var pen = new Pen(stroke, focused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 1.8f : 1.1f);
+            using var pen = new Pen(stroke, live || focused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 1.8f : 1.1f);
             g.DrawPath(pen, path);
-            DrawCenteredText(g, glyph, font, focused ? Color.White : TextPrimary, rect);
+            DrawCenteredText(g, glyph, font, live || focused ? Color.White : TextPrimary, rect);
         }
     }
 
     private void DrawRoundButton(Graphics g, Buttons button, float cx, float cy, float r, string label, Color? faceAccent)
     {
         var sel = CanvasSelection.ForButton(button);
+        bool live = IsLivePressed(button);
         bool focused = selected == sel || hovered == sel || SlotUsesMotor(sel, hoveredMotor);
         var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(button);
 
-        Color stroke = focused ? SkyMotor :
+        Color stroke = live ? LivePressedAccent : focused ? SkyMotor :
             viewMode == CanvasViewMode.Vibration
                 ? (hasVib ? ColorForTarget(resolved) : Color.FromArgb(63, 76, 99))
                 : (faceAccent ?? Color.FromArgb(74, 88, 114));
-        Color textCol = viewMode == CanvasViewMode.Vibration
+        Color textCol = live ? Color.White : viewMode == CanvasViewMode.Vibration
             ? (hasVib || focused ? TextPrimary : TextMuted)
             : (faceAccent ?? TextPrimary);
 
         var rect = new RectangleF(cx - r, cy - r, r * 2, r * 2);
-        using var fill = new SolidBrush(focused ? PillBgActive : Color.FromArgb(24, 32, 48));
+        using var fill = new SolidBrush(live ? Color.FromArgb(24, 72, 62) : focused ? PillBgActive : Color.FromArgb(24, 32, 48));
         g.FillEllipse(fill, rect);
-        using var pen = new Pen(stroke, focused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.1f : 1.5f);
+        using var pen = new Pen(stroke, live || focused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.1f : 1.5f);
         g.DrawEllipse(pen, rect);
 
         using var font = new Font("Segoe UI", r >= 15 ? 13.5f : 11f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -686,21 +705,24 @@ internal sealed class ControllerCanvasControl : Control
 
         foreach (var slot in Slots)
         {
+            bool livePressed = slot.Selection.Kind == CanvasTargetKind.Button && IsLivePressed(slot.Selection.Button);
             bool isFocused = slot.Selection == selected || slot.Selection == hovered ||
                 SlotUsesMotor(slot.Selection, hoveredMotor);
             var (accent, isMapped, hasVib, unsupported) = GetSlotVisualMeta(slot);
             string labelText = FormatSlotText(slot);
 
-            Color borderCol = isFocused
-                ? (viewMode == CanvasViewMode.Vibration && hasVib ? accent : SkyMotor)
-                : (viewMode == CanvasViewMode.Vibration && hasVib ? accent : PillBorder);
-            Color fillCol = isFocused ? PillBgActive : (isMapped || (viewMode == CanvasViewMode.Vibration && hasVib) ? PillBg : PillBgDim);
-            Color textCol = isFocused ? Color.White : (isMapped || (viewMode == CanvasViewMode.Vibration && hasVib) ? TextPrimary : TextMuted);
+            Color borderCol = livePressed
+                ? LivePressedAccent
+                : isFocused
+                    ? (viewMode == CanvasViewMode.Vibration && hasVib ? accent : SkyMotor)
+                    : (viewMode == CanvasViewMode.Vibration && hasVib ? accent : PillBorder);
+            Color fillCol = livePressed ? Color.FromArgb(20, 62, 54) : isFocused ? PillBgActive : (isMapped || (viewMode == CanvasViewMode.Vibration && hasVib) ? PillBg : PillBgDim);
+            Color textCol = livePressed || isFocused ? Color.White : (isMapped || (viewMode == CanvasViewMode.Vibration && hasVib) ? TextPrimary : TextMuted);
 
             using var pillPath = RoundedRect(slot.Pill, 8);
             using var fillBrush = new SolidBrush(fillCol);
             g.FillPath(fillBrush, pillPath);
-            using var borderPen = new Pen(borderCol, isFocused ? 2f : (viewMode == CanvasViewMode.Vibration && hasVib ? 1.5f : 1.1f));
+            using var borderPen = new Pen(borderCol, livePressed || isFocused ? 2f : (viewMode == CanvasViewMode.Vibration && hasVib ? 1.5f : 1.1f));
             g.DrawPath(borderPen, pillPath);
 
             float rightReserve = hasVib || unsupported ? 26f : 8f;
@@ -767,7 +789,7 @@ internal sealed class ControllerCanvasControl : Control
             g.DrawString(text, font, tb, x, y - size.Height / 2f);
             x += size.Width + 10;
         }
-        string tip = "悬停按键看马达联动 · 双击快速录入 · 点击马达直接试震";
+        string tip = "双击直接配键鼠 · 按手柄实体键实时高亮 · 点马达试震";
         using var tipBrush = new SolidBrush(TextMuted);
         var tipSize = g.MeasureString(tip, font);
         g.DrawString(tip, font, tipBrush, VirtualWidth - tipSize.Width - 14f, y - tipSize.Height / 2f);
@@ -799,7 +821,15 @@ internal sealed class ControllerCanvasControl : Control
         }
 
         if (preset is not null && preset.Bindings.TryGetValue(btn, out var binding))
-            return $"{slot.ShortName} → {ShortActionName(binding)}";
+        {
+            string suffix = binding.SupportsTrigger && binding.Trigger switch
+            {
+                KeyTrigger.Hold => true,
+                KeyTrigger.Repeat => true,
+                _ => false
+            } ? binding.Trigger == KeyTrigger.Hold ? " ·按住" : " ·连发" : "";
+            return $"{slot.ShortName} → {ShortActionName(binding)}{suffix}";
+        }
         return $"{slot.ShortName} → 未绑定";
     }
 
@@ -820,7 +850,11 @@ internal sealed class ControllerCanvasControl : Control
     {
         BindingAction.PreviousPage => "上一页",
         BindingAction.NextPage => "下一页",
-        BindingAction.LeftClick => "左键单击",
+        BindingAction.LeftClick => "鼠标左键",
+        BindingAction.RightClick => "鼠标右键",
+        BindingAction.MiddleClick => "鼠标中键",
+        BindingAction.WheelUp => "滚轮上",
+        BindingAction.WheelDown => "滚轮下",
         BindingAction.Keyboard => ShortcutCapture.Display(binding.Shortcut),
         BindingAction.Vibration => "仅震动",
         BindingAction.MovePointer => "移动鼠标",
@@ -849,8 +883,8 @@ internal sealed class ControllerCanvasControl : Control
 
     private static SlotLayout[] BuildSlots()
     {
-        const float lw = 166f, lh = 30f;
-        const float leftX = 12f, rightX = VirtualWidth - lw - 12f;
+        const float lw = 176f, lh = 30f;
+        const float leftX = 10f, rightX = VirtualWidth - lw - 10f;
 
         RectangleF Column(int index, int side) => new(side < 0 ? leftX : rightX, 34 + index * 36, lw, lh);
         SlotLayout Direction(Buttons button, string name, float x, float y, int index, int side) =>
