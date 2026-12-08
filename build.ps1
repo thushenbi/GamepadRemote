@@ -1,4 +1,12 @@
-﻿param([ValidateSet('All', 'Test', 'Publish', 'Probe')][string]$Task = 'All')
+﻿<#
+.SYNOPSIS
+运行 Gamepad Remote 测试、探测手柄或生成 Windows x64 发布文件。
+
+.PARAMETER Task
+All 先运行测试，再生成发布文件。Test 只运行自动化测试。
+Publish 生成 dist\GamepadRemote.exe。Probe 只读检查手柄和前台窗口。
+#>
+param([ValidateSet('All', 'Test', 'Publish', 'Probe')][string]$Task = 'All')
 
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
