@@ -1,4 +1,11 @@
-# KindleController 测试报告
+# Gamepad Remote 测试报告
+
+## 2026 年 12 月 8 日 · v0.1.0
+
+- `.\build.ps1` 的 49 项自动化测试全部通过，成功生成 Windows x64 自包含版 `dist\GamepadRemote.exe`。
+- `--preset-ui` 和 `--foreground-ui` 通过，覆盖预设管理、试震界面、设置保存和真实的 Windows 前台输入。`--snapshot-ui` 成功生成新版设置界面截图。
+- `--probe` 检测到一个可读的 XInput 手柄，随程序附带的 GameInput v4 报告支持双扳机马达。本次未实际按键验收翻页、选片和扳机震感。
+- 旧版运行时启动新版，新版正常退出，验证了更名后的单实例互斥。旧版仍在运行，完整的发布版托盘冒烟测试未执行。
 
 ## 2026 年 12 月 5 日 · 预设管理
 

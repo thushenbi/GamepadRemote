@@ -63,7 +63,7 @@ internal sealed class TrayContext : ApplicationContext
         icon = new NotifyIcon
         {
             Icon = AppIcon.Default,
-            Text = "KindleController",
+            Text = Program.AppName,
             ContextMenuStrip = menu,
             Visible = true
         };
@@ -158,7 +158,7 @@ internal sealed class TrayContext : ApplicationContext
         {
             log.Error("无法保存设置", ex);
             MessageBox.Show(form, "无法保存设置。请检查用户配置目录的访问权限。",
-                "KindleController", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
     }
@@ -196,9 +196,9 @@ internal sealed class TrayContext : ApplicationContext
         string presetName = active?.Name ?? "未选择预设";
         string state = snapshot.Failed ? "映射异常" : status.Counting ? "正在计时，继续按住以退出" :
             active is null ? "等待选择预设" : canMap ? "全局映射已启用" : "映射已暂停";
-        string tip = $"KindleController · {presetName} · {state}";
+        string tip = $"{Program.AppName} · {presetName} · {state}";
         if (tip.Length > 63)
-            tip = $"KindleController · {state}";
+            tip = $"{Program.AppName} · {state}";
         if (icon.Text != tip)
         {
             icon.Text = tip;
@@ -234,7 +234,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void Warn(string message)
     {
-        icon.BalloonTipTitle = "KindleController";
+        icon.BalloonTipTitle = Program.AppName;
         icon.BalloonTipText = message;
         icon.BalloonTipIcon = ToolTipIcon.Warning;
         icon.ShowBalloonTip(4000);

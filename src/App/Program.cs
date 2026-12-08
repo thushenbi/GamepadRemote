@@ -4,6 +4,8 @@ namespace KindleController;
 
 internal static class Program
 {
+    internal const string AppName = "Gamepad Remote";
+
     [STAThread]
     private static int Main()
     {
@@ -24,9 +26,9 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            log.Error("KindleController 异常退出", ex);
-            MessageBox.Show("KindleController 已停止。详情请查看本地日志。",
-                "KindleController", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            log.Error($"{AppName} 异常退出", ex);
+            MessageBox.Show($"{AppName} 已停止。详情请查看本地日志。",
+                AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

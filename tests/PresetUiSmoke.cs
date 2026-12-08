@@ -307,7 +307,7 @@ internal static class PresetUiSmoke
         bool dismissed = false;
         timer.Tick += (_, _) =>
         {
-            nint dialog = FindWindow("#32770", "KindleController");
+            nint dialog = FindWindow("#32770", Program.AppName);
             if (dialog == 0 || Native.GetWindowThreadProcessId(dialog, out uint process) == 0 ||
                 process != (uint)Environment.ProcessId)
                 return;

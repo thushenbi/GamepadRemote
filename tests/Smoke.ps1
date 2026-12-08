@@ -62,9 +62,9 @@ function Wait-For([scriptblock]$Condition, [string]$Failure) {
     throw $Failure
 }
 
-$exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\dist\KindleController.exe')).Path
-if (Get-Process -Name KindleController -ErrorAction SilentlyContinue) {
-    throw '请先退出已运行的 KindleController。'
+$exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\dist\GamepadRemote.exe')).Path
+if (Get-Process -Name GamepadRemote, KindleController -ErrorAction SilentlyContinue) {
+    throw '请先从托盘退出已运行的 Gamepad Remote 或 KindleController。'
 }
 $start = New-Object Diagnostics.ProcessStartInfo($exe)
 $start.UseShellExecute = $false
@@ -87,7 +87,7 @@ try {
     if (![KindleSmoke]::PostMessage($tray, 0x800, [IntPtr]1, [IntPtr]0x203)) { throw '无法触发托盘双击。' }
     $form = Wait-For {
         [KindleSmoke]::Windows($first.Id) | Where-Object {
-            [KindleSmoke]::IsWindowVisible($_) -and [KindleSmoke]::Title($_) -eq 'KindleController 设置'
+            [KindleSmoke]::IsWindowVisible($_) -and [KindleSmoke]::Title($_) -eq 'Gamepad Remote 设置'
         } | Select-Object -First 1
     } '未打开设置窗口。'
     function Find-Control([string]$name) {
@@ -102,10 +102,8 @@ try {
     $pause = Find-Control '暂停映射'
     $enable = Find-Control '启用映射'
     if ($null -eq $pause -or $null -eq $enable) { throw '未找到映射设置按钮。' }
-    foreach ($name in '试左侧', '试右侧') {
-        if ($null -eq (Find-Control $name)) { throw "未找到设置控件：$name" }
-    }
-    '通过  发布版显示左右试震按钮'
+    if ($null -eq (Find-Control '编辑预设')) { throw '未找到预设选择器。' }
+    '通过  发布版显示预设选择器'
     if ($pause.Current.IsEnabled) {
         Invoke-Control $pause
         $null = Wait-For { (Find-Control '启用映射').Current.IsEnabled } '暂停映射后仍无法启用。'

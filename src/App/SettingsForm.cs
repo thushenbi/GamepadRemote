@@ -135,7 +135,7 @@ internal sealed class SettingsForm : Form
 
         SuspendLayout();
 
-        Text = "KindleController 设置";
+        Text = $"{Program.AppName} 设置";
         Icon = AppIcon.Default;
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;

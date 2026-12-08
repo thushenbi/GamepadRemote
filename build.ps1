@@ -27,7 +27,7 @@ try {
         )
         & $dotnet @arguments
         if ($LASTEXITCODE -ne 0) { throw "发布失败（退出码 $LASTEXITCODE）" }
-        Get-Item -LiteralPath 'dist\KindleController.exe' | Select-Object FullName, Length
+        Get-Item -LiteralPath 'dist\GamepadRemote.exe' | Select-Object FullName, Length
     }
 }
 finally {

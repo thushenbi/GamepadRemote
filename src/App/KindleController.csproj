@@ -5,7 +5,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <AssemblyName>KindleController</AssemblyName>
+    <AssemblyName>GamepadRemote</AssemblyName>
+    <RootNamespace>KindleController</RootNamespace>
+    <Product>Gamepad Remote</Product>
+    <Version>0.1.0</Version>
     <ApplicationIcon>Assets/KindleController.ico</ApplicationIcon>
     <GameInputVersion>4.1.324</GameInputVersion>
     <GameInputPackageDirectory>$(NuGetPackageRoot)/microsoft.gameinput/$(GameInputVersion)</GameInputPackageDirectory>
