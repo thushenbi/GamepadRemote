@@ -18,26 +18,18 @@ public readonly record struct RumbleState(ushort LeftGrip = 0, ushort RightGrip 
             Math.Max(first.LeftTrigger, second.LeftTrigger), Math.Max(first.RightTrigger, second.RightTrigger));
 }
 
-public readonly record struct VibrationEffect(VibrationTarget Target, int Percent, int Milliseconds,
-    VibrationMode GlobalMode = VibrationMode.Grips, Buttons Source = Buttons.LT)
+public readonly record struct VibrationEffect(VibrationMotors Motors, int Percent, int Milliseconds)
 {
-    public VibrationTarget ResolvedTarget => VibrationResolver.ResolveTarget(Target, GlobalMode, Source);
-
     public RumbleState ToRumble()
     {
-        if (Percent <= 0)
+        if (Percent <= 0 || Motors == VibrationMotors.None)
             return RumbleState.Zero;
         ushort strength = (ushort)Math.Round(ushort.MaxValue * Math.Clamp(Percent, 0, 100) / 100d);
-        return ResolvedTarget switch
-        {
-            VibrationTarget.LeftTrigger => new(LeftTrigger: strength),
-            VibrationTarget.RightTrigger => new(RightTrigger: strength),
-            VibrationTarget.BothTriggers => new(LeftTrigger: strength, RightTrigger: strength),
-            VibrationTarget.LeftGrip => new(LeftGrip: strength),
-            VibrationTarget.RightGrip => new(RightGrip: strength),
-            VibrationTarget.BothGrips => new(LeftGrip: strength, RightGrip: strength),
-            _ => RumbleState.Zero
-        };
+        return new(
+            LeftGrip: (Motors & VibrationMotors.LeftGrip) != 0 ? strength : (ushort)0,
+            RightGrip: (Motors & VibrationMotors.RightGrip) != 0 ? strength : (ushort)0,
+            LeftTrigger: (Motors & VibrationMotors.LeftTrigger) != 0 ? strength : (ushort)0,
+            RightTrigger: (Motors & VibrationMotors.RightTrigger) != 0 ? strength : (ushort)0);
     }
 }
 
@@ -71,7 +63,7 @@ public sealed class ControllerLoop(IControllerIo io)
     private readonly Mapping mapping = new();
     private Focus? lastFocus;
     private Guid? lastPreset;
-    private VibrationMode lastMode;
+    private VibrationMotors lastGlobalMotors;
     private bool lastNeedsTriggers, lastCanPreview;
     private int? slot;
     private ITriggerController? mappedTriggerController, vibratingTriggerController;
@@ -90,16 +82,16 @@ public sealed class ControllerLoop(IControllerIo io)
         bool inputReady = io.ReleasePendingInput();
         var focus = suspended || editingBindings ? null : io.Foreground();
         bool canPreview = allowPreview && !suspended && !editingBindings && focus is null;
-        bool useTriggerMode = settings.CurrentPreset?.NeedsTriggerController(settings.VibrationMode)
-            ?? settings.VibrationMode == VibrationMode.Triggers;
+        bool useTriggerMode = settings.CurrentPreset?.NeedsTriggerController(settings.GlobalVibrationMotors)
+            ?? VibrationResolver.UsesTriggerMotors(settings.GlobalVibrationMotors);
         if (lastFocus != focus || lastPreset != settings.ActivePreset ||
-            lastMode != settings.VibrationMode || lastNeedsTriggers != useTriggerMode || lastCanPreview != canPreview)
+            lastGlobalMotors != settings.GlobalVibrationMotors || lastNeedsTriggers != useTriggerMode || lastCanPreview != canPreview)
         {
             ClearMapping();
             nextProbe = now;
             lastFocus = focus;
             lastPreset = settings.ActivePreset;
-            lastMode = settings.VibrationMode;
+            lastGlobalMotors = settings.GlobalVibrationMotors;
             lastNeedsTriggers = useTriggerMode;
             lastCanPreview = canPreview;
         }
@@ -117,9 +109,7 @@ public sealed class ControllerLoop(IControllerIo io)
         if ((previewing && !canPreview) || now >= stopAt)
             StopVibration();
 
-        bool wantsTriggerPreview = canPreview &&
-            ((preview is { } previewReq && previewReq.ToRumble().HasTriggers) || vibratingTriggerController is not null);
-        var triggerController = useTriggerMode || wantsTriggerPreview ? io.FindTriggerController() : null;
+        var triggerController = useTriggerMode || canPreview ? io.FindTriggerController() : null;
         Pad? triggerPad = triggerController?.Read();
         var triggerDevice = useTriggerMode && triggerPad.HasValue ? triggerController : null;
         if (!ReferenceEquals(mappedTriggerController, triggerDevice))
@@ -195,9 +185,9 @@ public sealed class ControllerLoop(IControllerIo io)
         RumbleState rumble = RumbleState.Zero;
         int durationMs = 0;
 
-        void Accumulate(Buttons source, ButtonVibration config)
+        void Accumulate(Buttons _, ButtonVibration config)
         {
-            var effect = VibrationResolver.Resolve(config, source, settings);
+            var effect = VibrationResolver.Resolve(config, settings);
             var candidate = effect.ToRumble();
             if (candidate.IsZero)
                 return;
@@ -309,7 +299,7 @@ public sealed class ControllerLoop(IControllerIo io)
     private PreviewResult TryPreview(VibrationEffect request, double now, ITriggerController? triggerDevice)
     {
         StopVibration();
-        if (request.ResolvedTarget == VibrationTarget.None || request.Percent <= 0)
+        if (request.Motors == VibrationMotors.None || request.Percent <= 0)
             return PreviewResult.ZeroStrength;
         var rumble = request.ToRumble();
         if (rumble.IsZero)

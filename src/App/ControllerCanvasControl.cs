@@ -37,8 +37,8 @@ internal sealed class ControllerCanvasControl : Control
     internal static readonly Color CyanMotor = Color.FromArgb(34, 211, 238);
     internal static readonly Color AmberMotor = Color.FromArgb(245, 158, 11);
     internal static readonly Color SkyMotor = Color.FromArgb(56, 189, 248);
-    private static readonly Color LeftGripMotor = Color.FromArgb(168, 85, 247);
-    private static readonly Color RightGripMotor = Color.FromArgb(244, 63, 135);
+    internal static readonly Color LeftGripMotor = Color.FromArgb(168, 85, 247);
+    internal static readonly Color RightGripMotor = Color.FromArgb(244, 63, 135);
     private static readonly Color BothGripsMotor = Color.FromArgb(224, 160, 245);
     internal static readonly Color GrayMotor = Color.FromArgb(75, 88, 112);
     private static readonly Color LivePressedAccent = Color.FromArgb(52, 211, 153);
@@ -66,7 +66,7 @@ internal sealed class ControllerCanvasControl : Control
     private readonly Random jitterRandom = new();
 
     private MappingPreset? preset;
-    private VibrationMode globalMode = VibrationMode.Grips;
+    private VibrationMotors globalMotors = VibrationMotors.BothGrips;
     private int globalPercent = 15;
     private int globalMilliseconds = 60;
     private bool triggersAvailable = true;
@@ -129,11 +129,11 @@ internal sealed class ControllerCanvasControl : Control
         };
     }
 
-    public void SetState(MappingPreset? currentPreset, VibrationMode mode, int percent, int milliseconds,
+    public void SetState(MappingPreset? currentPreset, VibrationMotors motors, int percent, int milliseconds,
         bool hasTriggerHardware)
     {
         preset = currentPreset;
-        globalMode = mode;
+        globalMotors = motors;
         globalPercent = percent;
         globalMilliseconds = milliseconds;
         triggersAvailable = hasTriggerHardware;
@@ -307,21 +307,28 @@ internal sealed class ControllerCanvasControl : Control
         bool rg = pulsingRumble.RightGrip > 0 || hoveredMotor == CanvasMotorZone.RightGrip;
 
         var focus = hovered ?? selected;
-        if (focus.Kind == CanvasTargetKind.Button && preset is not null &&
+        if (focus.Kind == CanvasTargetKind.Global)
+        {
+            if (globalPercent > 0)
+            {
+                lt |= (globalMotors & VibrationMotors.LeftTrigger) != 0;
+                rt |= (globalMotors & VibrationMotors.RightTrigger) != 0;
+                lg |= (globalMotors & VibrationMotors.LeftGrip) != 0;
+                rg |= (globalMotors & VibrationMotors.RightGrip) != 0;
+            }
+        }
+        else if (focus.Kind == CanvasTargetKind.Button && preset is not null &&
             preset.Bindings.TryGetValue(focus.Button, out var binding))
         {
             var vib = binding.EffectiveVibration(focus.Button);
             int percent = vib.Percent ?? globalPercent;
             if (percent > 0)
             {
-                var resolved = VibrationResolver.ResolveTarget(vib.Target, globalMode, focus.Button);
-                if (triggersAvailable)
-                {
-                    lt |= resolved is VibrationTarget.LeftTrigger or VibrationTarget.BothTriggers;
-                    rt |= resolved is VibrationTarget.RightTrigger or VibrationTarget.BothTriggers;
-                }
-                lg |= resolved is VibrationTarget.LeftGrip or VibrationTarget.BothGrips;
-                rg |= resolved is VibrationTarget.RightGrip or VibrationTarget.BothGrips;
+                var resolved = VibrationResolver.ResolveMotors(vib, globalMotors);
+                lt |= (resolved & VibrationMotors.LeftTrigger) != 0;
+                rt |= (resolved & VibrationMotors.RightTrigger) != 0;
+                lg |= (resolved & VibrationMotors.LeftGrip) != 0;
+                rg |= (resolved & VibrationMotors.RightGrip) != 0;
             }
         }
         return (lt, rt, lg, rg);
@@ -336,39 +343,53 @@ internal sealed class ControllerCanvasControl : Control
         var vib = binding.EffectiveVibration(sel.Button);
         if ((vib.Percent ?? globalPercent) <= 0)
             return false;
-        var resolved = VibrationResolver.ResolveTarget(vib.Target, globalMode, sel.Button);
+        var resolved = VibrationResolver.ResolveMotors(vib, globalMotors);
         return zone switch
         {
-            CanvasMotorZone.LeftTrigger => resolved is VibrationTarget.LeftTrigger or VibrationTarget.BothTriggers,
-            CanvasMotorZone.RightTrigger => resolved is VibrationTarget.RightTrigger or VibrationTarget.BothTriggers,
-            CanvasMotorZone.LeftGrip => resolved is VibrationTarget.LeftGrip or VibrationTarget.BothGrips,
-            CanvasMotorZone.RightGrip => resolved is VibrationTarget.RightGrip or VibrationTarget.BothGrips,
+            CanvasMotorZone.LeftTrigger => (resolved & VibrationMotors.LeftTrigger) != 0,
+            CanvasMotorZone.RightTrigger => (resolved & VibrationMotors.RightTrigger) != 0,
+            CanvasMotorZone.LeftGrip => (resolved & VibrationMotors.LeftGrip) != 0,
+            CanvasMotorZone.RightGrip => (resolved & VibrationMotors.RightGrip) != 0,
             _ => false
         };
     }
 
-    private (VibrationTarget Resolved, int Percent, bool IsFollowGlobal, bool HasVibration, bool HardwareUnsupported) GetButtonVibrationInfo(Buttons button)
+    private (VibrationMotors Resolved, int Percent, bool IsFollowGlobal, bool HasVibration, bool HardwareUnsupported) GetButtonVibrationInfo(Buttons button)
     {
         if (preset is null || !preset.Bindings.TryGetValue(button, out var binding))
-            return (VibrationTarget.None, 0, false, false, false);
+            return (VibrationMotors.None, 0, false, false, false);
         var vib = binding.EffectiveVibration(button);
-        var resolved = VibrationResolver.ResolveTarget(vib.Target, globalMode, button);
+        var resolved = VibrationResolver.ResolveMotors(vib, globalMotors);
         int pct = vib.Percent ?? globalPercent;
-        bool active = resolved != VibrationTarget.None && pct > 0;
+        bool active = resolved != VibrationMotors.None && pct > 0;
         bool unsupported = active && VibrationResolver.UsesTriggerMotors(resolved) && !triggersAvailable;
-        return (resolved, pct, vib.Target == VibrationTarget.FollowGlobal, active && !unsupported, unsupported);
+        return (resolved, pct, vib.FollowGlobal, active, unsupported);
     }
 
-    internal static Color ColorForTarget(VibrationTarget resolved) => resolved switch
+    internal static Color ColorForMotors(VibrationMotors resolved) => resolved switch
     {
-        VibrationTarget.LeftTrigger => CyanMotor,
-        VibrationTarget.RightTrigger => AmberMotor,
-        VibrationTarget.BothTriggers => SkyMotor,
-        VibrationTarget.LeftGrip => LeftGripMotor,
-        VibrationTarget.RightGrip => RightGripMotor,
-        VibrationTarget.BothGrips => BothGripsMotor,
-        _ => GrayMotor
+        VibrationMotors.LeftTrigger => CyanMotor,
+        VibrationMotors.RightTrigger => AmberMotor,
+        VibrationMotors.BothTriggers => SkyMotor,
+        VibrationMotors.LeftGrip => LeftGripMotor,
+        VibrationMotors.RightGrip => RightGripMotor,
+        VibrationMotors.BothGrips => BothGripsMotor,
+        VibrationMotors.None => GrayMotor,
+        _ when (resolved & VibrationMotors.LeftTrigger) != 0 => CyanMotor,
+        _ when (resolved & VibrationMotors.RightTrigger) != 0 => AmberMotor,
+        _ when (resolved & VibrationMotors.LeftGrip) != 0 => LeftGripMotor,
+        _ => RightGripMotor
     };
+
+    private static Color[] ActiveMotorColors(VibrationMotors resolved)
+    {
+        var colors = new List<Color>(4);
+        if ((resolved & VibrationMotors.LeftTrigger) != 0) colors.Add(CyanMotor);
+        if ((resolved & VibrationMotors.RightTrigger) != 0) colors.Add(AmberMotor);
+        if ((resolved & VibrationMotors.LeftGrip) != 0) colors.Add(LeftGripMotor);
+        if ((resolved & VibrationMotors.RightGrip) != 0) colors.Add(RightGripMotor);
+        return [.. colors];
+    }
 
     private void DrawCalloutLines(Graphics g, (bool LT, bool RT, bool LG, bool RG) _)
     {
@@ -539,7 +560,7 @@ internal sealed class ControllerCanvasControl : Control
         bool live = IsLivePressed(button);
         bool focused = selected == sel || hovered == sel || SlotUsesMotor(sel, hoveredMotor);
         var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(button);
-        Color stroke = live ? LivePressedAccent : focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(72, 86, 114));
+        Color stroke = live ? LivePressedAccent : focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForMotors(resolved) : Color.FromArgb(72, 86, 114));
 
         using var path = RoundedRect(rect, 9);
         using var fill = new SolidBrush(live ? Color.FromArgb(24, 72, 62) : focused ? PillBgActive : Color.FromArgb(36, 46, 64));
@@ -556,22 +577,12 @@ internal sealed class ControllerCanvasControl : Control
     {
         bool isHovered = hoveredMotor == motor.Zone;
         bool active = lit || pulsing || isHovered;
-        Color col = unavailable ? GrayMotor : motor.Accent;
+        Color col = motor.Accent;
 
-        // When trigger motors are not reported by hardware, keep Mapping View uncluttered with plain LT/RT labels
-        // instead of alarming "不可用" boxes next to grip-vibrating buttons.
-        if (unavailable && viewMode == CanvasViewMode.Mapping && !isHovered)
-        {
-            using var plainFont = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-            string shortTrigger = motor.Zone == CanvasMotorZone.LeftTrigger ? "LT" : "RT";
-            DrawCenteredText(g, shortTrigger, plainFont, TextMuted, motor.Bounds);
-            return;
-        }
+        int alphaBg = pulsing ? 92 : active ? 58 : (viewMode == CanvasViewMode.Vibration ? 36 : 22);
+        int alphaBorder = pulsing ? 255 : active ? 240 : (viewMode == CanvasViewMode.Vibration ? 175 : 115);
 
-        int alphaBg = pulsing ? 88 : active ? 56 : (viewMode == CanvasViewMode.Vibration ? 34 : 18);
-        int alphaBorder = pulsing ? 255 : active ? 235 : (viewMode == CanvasViewMode.Vibration ? 165 : 95);
-
-        if (active && !unavailable)
+        if (active)
         {
             var glowRect = RectangleF.Inflate(motor.Bounds, 16, 16);
             using var glowPath = new GraphicsPath();
@@ -584,7 +595,7 @@ internal sealed class ControllerCanvasControl : Control
             g.FillPath(glow, glowPath);
         }
 
-        if (pulsing && !unavailable)
+        if (pulsing)
         {
             float progress = Math.Clamp((Environment.TickCount64 - pulseStartTick) / (float)Math.Max(1, pulseDurationMs), 0f, 1f);
             float expand = 4f + progress * 16f;
@@ -597,16 +608,16 @@ internal sealed class ControllerCanvasControl : Control
         using var path = RoundedRect(motor.Bounds, motor.Bounds.Height > 50 ? 18 : 9);
         using var fill = new SolidBrush(Color.FromArgb(alphaBg, col));
         g.FillPath(fill, path);
-        using var pen = new Pen(Color.FromArgb(alphaBorder, col), active ? 2.1f : 1.3f);
-        if (!active || unavailable)
+        using var pen = new Pen(Color.FromArgb(alphaBorder, col), active ? 2.1f : 1.35f);
+        if (!active)
             pen.DashStyle = DashStyle.Dash;
         g.DrawPath(pen, path);
 
         using var font = new Font("Microsoft YaHei UI", 10.5f, active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
-        using var textBrush = new SolidBrush(Color.FromArgb(active ? 255 : 195, unavailable ? TextMuted : col));
+        using var textBrush = new SolidBrush(Color.FromArgb(active ? 255 : 210, col));
         var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        string caption = unavailable
-            ? (motor.Zone == CanvasMotorZone.LeftTrigger ? "LT\n无马达" : "RT\n无马达")
+        string caption = unavailable && isHovered
+            ? (motor.Zone == CanvasMotorZone.LeftTrigger ? "LT\n待检测" : "RT\n待检测")
             : motor.Label;
         g.DrawString(caption, font, textBrush, motor.Bounds, sf);
     }
@@ -619,7 +630,7 @@ internal sealed class ControllerCanvasControl : Control
         var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(clickButton);
 
         Color ringColor = live ? LivePressedAccent : btnFocused ? SkyMotor :
-            (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(62, 76, 102));
+            (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForMotors(resolved) : Color.FromArgb(62, 76, 102));
 
         using var wellBrush = new SolidBrush(Color.FromArgb(17, 22, 34));
         using var wellPen = new Pen(ringColor, live || btnFocused || (viewMode == CanvasViewMode.Vibration && hasVib) ? 2.2f : 1.5f);
@@ -661,7 +672,7 @@ internal sealed class ControllerCanvasControl : Control
             bool live = IsLivePressed(btn);
             bool focused = selected == sel || hovered == sel || SlotUsesMotor(sel, hoveredMotor);
             var (resolved, _, _, hasVib, _) = GetButtonVibrationInfo(btn);
-            Color stroke = live ? LivePressedAccent : focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForTarget(resolved) : Color.FromArgb(72, 88, 114));
+            Color stroke = live ? LivePressedAccent : focused ? SkyMotor : (viewMode == CanvasViewMode.Vibration && hasVib ? ColorForMotors(resolved) : Color.FromArgb(72, 88, 114));
 
             using var path = RoundedRect(rect, 4);
             using var fill = new SolidBrush(live ? Color.FromArgb(24, 72, 62) : focused ? PillBgActive : Color.FromArgb(37, 48, 68));
@@ -681,7 +692,7 @@ internal sealed class ControllerCanvasControl : Control
 
         Color stroke = live ? LivePressedAccent : focused ? SkyMotor :
             viewMode == CanvasViewMode.Vibration
-                ? (hasVib ? ColorForTarget(resolved) : Color.FromArgb(63, 76, 99))
+                ? (hasVib ? ColorForMotors(resolved) : Color.FromArgb(63, 76, 99))
                 : (faceAccent ?? Color.FromArgb(74, 88, 114));
         Color textCol = live ? Color.White : viewMode == CanvasViewMode.Vibration
             ? (hasVib || focused ? TextPrimary : TextMuted)
@@ -701,14 +712,17 @@ internal sealed class ControllerCanvasControl : Control
     {
         using var mainFont = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         using var boldFont = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var waveFont = new Font("Segoe UI Symbol", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
 
         foreach (var slot in Slots)
         {
             bool livePressed = slot.Selection.Kind == CanvasTargetKind.Button && IsLivePressed(slot.Selection.Button);
             bool isFocused = slot.Selection == selected || slot.Selection == hovered ||
                 SlotUsesMotor(slot.Selection, hoveredMotor);
-            var (accent, isMapped, hasVib, unsupported) = GetSlotVisualMeta(slot);
+            var (accent, isMapped, hasVib, _) = GetSlotVisualMeta(slot);
+            var resolvedMotors = slot.Selection.Kind == CanvasTargetKind.Button && hasVib
+                ? GetButtonVibrationInfo(slot.Selection.Button).Resolved
+                : VibrationMotors.None;
+            var dotColors = ActiveMotorColors(resolvedMotors);
             string labelText = FormatSlotText(slot);
 
             Color borderCol = livePressed
@@ -725,7 +739,10 @@ internal sealed class ControllerCanvasControl : Control
             using var borderPen = new Pen(borderCol, livePressed || isFocused ? 2f : (viewMode == CanvasViewMode.Vibration && hasVib ? 1.5f : 1.1f));
             g.DrawPath(borderPen, pillPath);
 
-            float rightReserve = hasVib || unsupported ? 26f : 8f;
+            float dotSize = 6.2f;
+            float dotPitch = 8.6f;
+            float dotsBlockW = dotColors.Length > 0 ? (dotColors.Length - 1) * dotPitch + dotSize + 10f : 0f;
+            float rightReserve = dotColors.Length > 0 ? dotsBlockW + 8f : 8f;
             var textRect = new RectangleF(slot.Pill.X + 9f, slot.Pill.Y, slot.Pill.Width - 9f - rightReserve, slot.Pill.Height);
             using var textBrush = new SolidBrush(textCol);
             var sf = new StringFormat
@@ -737,32 +754,23 @@ internal sealed class ControllerCanvasControl : Control
             };
             g.DrawString(labelText, isFocused ? boldFont : mainFont, textBrush, textRect, sf);
 
-            if (unsupported)
+            if (dotColors.Length > 0)
             {
-                var badge = new RectangleF(slot.Pill.Right - 25f, slot.Pill.Y + 5f, 20f, slot.Pill.Height - 10f);
-                using var badgePath = RoundedRect(badge, 5);
-                using var badgeFill = new SolidBrush(Color.FromArgb(40, AmberMotor));
-                using var badgePen = new Pen(Color.FromArgb(145, AmberMotor), 1f);
+                float badgeW = (dotColors.Length - 1) * dotPitch + dotSize + 8f;
+                float badgeH = 16f;
+                var badge = new RectangleF(slot.Pill.Right - badgeW - 6f, slot.Pill.Y + (slot.Pill.Height - badgeH) / 2f, badgeW, badgeH);
+                using var badgePath = RoundedRect(badge, 6);
+                using var badgeFill = new SolidBrush(Color.FromArgb(26, accent));
+                using var badgePen = new Pen(Color.FromArgb(110, accent), 1f);
                 g.FillPath(badgeFill, badgePath);
                 g.DrawPath(badgePen, badgePath);
-                DrawCenteredText(g, "!", boldFont, AmberMotor, badge);
-            }
-            else if (hasVib)
-            {
-                if (viewMode == CanvasViewMode.Mapping)
+
+                float startX = badge.X + 4f;
+                float cy = badge.Y + badge.Height / 2f - dotSize / 2f;
+                for (int i = 0; i < dotColors.Length; i++)
                 {
-                    var badge = new RectangleF(slot.Pill.Right - 25f, slot.Pill.Y + 5f, 20f, slot.Pill.Height - 10f);
-                    using var badgePath = RoundedRect(badge, 5);
-                    using var badgeFill = new SolidBrush(Color.FromArgb(42, accent));
-                    using var badgePen = new Pen(Color.FromArgb(140, accent), 1f);
-                    g.FillPath(badgeFill, badgePath);
-                    g.DrawPath(badgePen, badgePath);
-                    DrawCenteredText(g, "≋", waveFont, accent, badge);
-                }
-                else
-                {
-                    using var dotBrush = new SolidBrush(accent);
-                    g.FillEllipse(dotBrush, slot.Pill.Right - 16f, slot.Pill.Y + slot.Pill.Height / 2f - 4.5f, 9f, 9f);
+                    using var dotBrush = new SolidBrush(dotColors[i]);
+                    g.FillEllipse(dotBrush, startX + i * dotPitch, cy, dotSize, dotSize);
                 }
             }
         }
@@ -773,23 +781,25 @@ internal sealed class ControllerCanvasControl : Control
         using var font = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
         float y = 493f;
         float x = 14f;
-        VibrationTarget[] targets =
+        (VibrationMotors Motor, string Label)[] items =
         [
-            VibrationTarget.LeftTrigger, VibrationTarget.RightTrigger, VibrationTarget.BothTriggers,
-            VibrationTarget.LeftGrip, VibrationTarget.RightGrip, VibrationTarget.BothGrips, VibrationTarget.None
+            (VibrationMotors.LeftTrigger, "左扳机"),
+            (VibrationMotors.RightTrigger, "右扳机"),
+            (VibrationMotors.LeftGrip, "左握把"),
+            (VibrationMotors.RightGrip, "右握把"),
+            (VibrationMotors.None, "无震动")
         ];
-        foreach (var target in targets)
+        foreach (var (motor, text) in items)
         {
-            string text = ShortTargetName(target);
-            using var dot = new SolidBrush(ColorForTarget(target));
+            using var dot = new SolidBrush(ColorForMotors(motor));
             g.FillEllipse(dot, x, y - 4, 8, 8);
             x += 12;
             using var tb = new SolidBrush(TextMuted);
             var size = g.MeasureString(text, font);
             g.DrawString(text, font, tb, x, y - size.Height / 2f);
-            x += size.Width + 10;
+            x += size.Width + 12;
         }
-        string tip = "双击直接配键鼠 · 按手柄实体键实时高亮 · 点马达试震";
+        string tip = "双击配键鼠 · 点空白处进全局参数 · 点马达试震";
         using var tipBrush = new SolidBrush(TextMuted);
         var tipSize = g.MeasureString(tip, font);
         g.DrawString(tip, font, tipBrush, VirtualWidth - tipSize.Width - 14f, y - tipSize.Height / 2f);
@@ -801,7 +811,7 @@ internal sealed class ControllerCanvasControl : Control
         {
             bool mapped = preset is not null && preset.Bindings.ContainsKey(slot.Selection.Button);
             var (resolved, _, _, hasVib, unsupported) = GetButtonVibrationInfo(slot.Selection.Button);
-            return (ColorForTarget(resolved), mapped, hasVib, unsupported);
+            return (ColorForMotors(resolved), mapped, hasVib, unsupported);
         }
         return (GrayMotor, false, false, false);
     }
@@ -811,12 +821,10 @@ internal sealed class ControllerCanvasControl : Control
         var btn = slot.Selection.Button;
         if (viewMode == CanvasViewMode.Vibration)
         {
-            var (resolved, pct, follow, active, unsupported) = GetButtonVibrationInfo(btn);
-            if (unsupported)
-                return $"{slot.ShortName} · 扳机不支持";
+            var (resolved, pct, follow, active, _) = GetButtonVibrationInfo(btn);
             if (!active)
                 return $"{slot.ShortName} · 无震动";
-            string targetName = ShortTargetName(resolved);
+            string targetName = ShortMotorsName(resolved);
             return follow ? $"{slot.ShortName} · 全局({targetName})" : $"{slot.ShortName} · {targetName} {pct}%";
         }
 
@@ -833,18 +841,40 @@ internal sealed class ControllerCanvasControl : Control
         return $"{slot.ShortName} → 未绑定";
     }
 
-    internal static string ShortTargetName(VibrationTarget target) => target switch
+    internal static string ShortMotorsName(VibrationMotors motors) => motors switch
     {
-        VibrationTarget.FollowGlobal => "跟随全局",
-        VibrationTarget.None => "无震动",
-        VibrationTarget.LeftTrigger => "左扳机",
-        VibrationTarget.RightTrigger => "右扳机",
-        VibrationTarget.BothTriggers => "双扳机",
-        VibrationTarget.LeftGrip => "左握把",
-        VibrationTarget.RightGrip => "右握把",
-        VibrationTarget.BothGrips => "双握把",
-        _ => "无震动"
+        VibrationMotors.None => "无震动",
+        VibrationMotors.LeftTrigger => "左扳机",
+        VibrationMotors.RightTrigger => "右扳机",
+        VibrationMotors.BothTriggers => "双扳机",
+        VibrationMotors.LeftGrip => "左握把",
+        VibrationMotors.RightGrip => "右握把",
+        VibrationMotors.BothGrips => "双握把",
+        VibrationMotors.All => "全四马达",
+        _ => JoinMotorShortNames(motors)
     };
+
+    internal static string FullMotorsName(VibrationMotors motors)
+    {
+        if (motors == VibrationMotors.None)
+            return "无震动";
+        var parts = new List<string>(4);
+        if ((motors & VibrationMotors.LeftTrigger) != 0) parts.Add("左扳机");
+        if ((motors & VibrationMotors.RightTrigger) != 0) parts.Add("右扳机");
+        if ((motors & VibrationMotors.LeftGrip) != 0) parts.Add("左握把");
+        if ((motors & VibrationMotors.RightGrip) != 0) parts.Add("右握把");
+        return string.Join(" + ", parts);
+    }
+
+    private static string JoinMotorShortNames(VibrationMotors motors)
+    {
+        var parts = new List<string>(4);
+        if ((motors & VibrationMotors.LeftTrigger) != 0) parts.Add("左扳");
+        if ((motors & VibrationMotors.RightTrigger) != 0) parts.Add("右扳");
+        if ((motors & VibrationMotors.LeftGrip) != 0) parts.Add("左握");
+        if ((motors & VibrationMotors.RightGrip) != 0) parts.Add("右握");
+        return string.Join("+", parts);
+    }
 
     internal static string ShortActionName(Binding binding) => binding.Action switch
     {

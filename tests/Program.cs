@@ -32,13 +32,13 @@ internal static class Tests
             ("Kindle 和 Lightroom 的扳机分别只启动一次震动且按时停止", VibrationDuration),
             ("Kindle 和 Lightroom 的 A、B 键不控制马达", ButtonsNeverVibrate),
             ("快速翻页更新震动截止时间", RapidVibration),
-            ("同侧扳机震动随成功动作触发并按时停止", TriggerOnlyVibration),
+            ("双扳机与多马达组合震动随成功动作触发并按时停止", TriggerOnlyVibration),
             ("更换设备或模式后只清理原马达并等待新按键", TriggerDeviceSwitch),
             ("试震使用临时参数且不会发送键鼠输入", PreviewVibration),
             ("设置窗口和其他前台应用均可用手柄按键触发同一震动配置", VibrationAcrossFocus),
             ("扳机模式保留 XInput 键鼠映射并处理试震不可用", TriggerFallback),
             ("无线手柄缺少 GameInput 槽位编号时，仍可用唯一的 XInput 手柄触发扳机", WirelessTriggerWithoutSlot),
-            ("任意键支持 8 种震动模式及跟随全局左右侧映射", PerButtonVibrationModes),
+            ("任意键支持 4 马达任意多选组合及跟随全局自定义组合", PerButtonVibrationModes),
             ("单键独立强度与时长可覆盖全局并持久化", PerButtonCustomStrengthAndDuration),
             ("Windows 手柄读数转换保持按键和模拟量方向", WindowsGamepadReading),
             ("左摇杆死区、斜向、速度和回中", Pointer),
@@ -217,15 +217,15 @@ internal static class Tests
     {
         foreach (var settings in new[] { Defaults, LightroomSettings })
         {
-            var sim = new Simulation { Settings = settings with { VibrationMode = VibrationMode.Triggers } };
+            var sim = new Simulation { Settings = settings with { GlobalVibrationMotors = VibrationMotors.BothTriggers } };
             var device = new SimulatedTriggerController();
             sim.Io.TriggerController = device;
             sim.Step();
             sim.Step(new(0, LT: 200));
-            Equal(new RumbleState(LeftTrigger: 9830), device.Motors.Single());
+            Equal(new RumbleState(LeftTrigger: 9830, RightTrigger: 9830), device.Motors.Single());
             sim.Step(new Pad());
             sim.Step(new(0, RT: 200));
-            Equal(new RumbleState(RightTrigger: 9830), device.Motors.Last());
+            Equal(new RumbleState(LeftTrigger: 9830, RightTrigger: 9830), device.Motors.Last());
             sim.Step(new(0, RT: 200), 59);
             Equal(2, device.Motors.Count);
             sim.Step(new(0, RT: 200), 1);
@@ -244,7 +244,18 @@ internal static class Tests
             Equal(0, sim.Io.Motors.Count);
         }
 
-        var shortcuts = new Simulation { Settings = LightroomSettings with { VibrationMode = VibrationMode.Triggers } };
+        var shortcuts = new Simulation
+        {
+            Settings = LightroomSettings with
+            {
+                Presets = LightroomSettings.Presets.SetItem(1, LightroomSettings.Presets[1] with
+                {
+                    Bindings = LightroomSettings.Presets[1].Bindings
+                        .SetItem(Buttons.LT, Binding.Key(0x25, ButtonVibration.Custom(VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip)))
+                        .SetItem(Buttons.RT, Binding.Key(0x27, ButtonVibration.Custom(VibrationMotors.RightTrigger)))
+                })
+            }
+        };
         var controller = new SimulatedTriggerController();
         shortcuts.Io.TriggerController = controller;
         shortcuts.Io.FailedShortcut = new Shortcut(0x25);
@@ -255,7 +266,7 @@ internal static class Tests
 
     private static void TriggerDeviceSwitch()
     {
-        var sim = new Simulation { Settings = Defaults with { VibrationMode = VibrationMode.Triggers } };
+        var sim = new Simulation { Settings = Defaults with { GlobalVibrationMotors = VibrationMotors.BothTriggers } };
         var original = new SimulatedTriggerController();
         sim.Io.TriggerController = original;
         sim.Step();
@@ -268,7 +279,7 @@ internal static class Tests
         Equal(1, sim.Io.Inputs.Count);
         sim.Step(new Pad());
         sim.Step(new(0, LT: 200));
-        Equal(new RumbleState(LeftTrigger: 9830), replacement.Motors.Single());
+        Equal(new RumbleState(LeftTrigger: 9830, RightTrigger: 9830), replacement.Motors.Single());
 
         sim.Settings = Defaults;
         sim.Step(new(0, LT: 200));
@@ -285,7 +296,7 @@ internal static class Tests
         var device = new SimulatedTriggerController();
         sim.Io.TriggerController = device;
         sim.Io.Focus = null;
-        var preview = new VibrationEffect(VibrationTarget.RightTrigger, 30, 35);
+        var preview = new VibrationEffect(VibrationMotors.RightTrigger, 30, 35);
         var status = sim.Step(new(Buttons.A), allowPreview: true, preview: preview);
         Equal(PreviewResult.Started, status.Preview);
         Equal(new RumbleState(RightTrigger: 19660), device.Motors.Single());
@@ -296,11 +307,11 @@ internal static class Tests
         Equal(PreviewResult.ZeroStrength,
             sim.Step(new Pad(), allowPreview: true, preview: preview with { Percent = 0 }).Preview);
         Equal(2, device.Motors.Count);
-        sim.Step(new Pad(), allowPreview: true, preview: preview with { Target = VibrationTarget.LeftTrigger });
-        Equal(new RumbleState(LeftTrigger: 19660), device.Motors.Last());
+        sim.Step(new Pad(), allowPreview: true, preview: preview with { Motors = VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip });
+        Equal(new RumbleState(LeftGrip: 19660, LeftTrigger: 19660), device.Motors.Last());
         sim.Step(new Pad(), 1);
         Equal(RumbleState.Zero, device.Motors.Last());
-        sim.Step(new Pad(), allowPreview: true, preview: preview with { Target = VibrationTarget.BothGrips });
+        sim.Step(new Pad(), allowPreview: true, preview: preview with { Motors = VibrationMotors.BothGrips });
         Equal((0, (ushort)19660, (ushort)19660), sim.Io.Motors.Single());
         sim.Step(new Pad(), 1, suspended: true, allowPreview: true);
         Equal((0, (ushort)0, (ushort)0), sim.Io.Motors.Last());
@@ -310,13 +321,13 @@ internal static class Tests
 
     private static void TriggerFallback()
     {
-        var sim = new Simulation { Settings = Defaults with { VibrationMode = VibrationMode.Triggers } };
+        var sim = new Simulation { Settings = Defaults with { GlobalVibrationMotors = VibrationMotors.BothTriggers } };
         sim.Step();
         sim.Step(new(0, RT: 200));
         Equal(InputKind.Next, sim.Io.Inputs.Single());
         Equal(0, sim.Io.Motors.Count);
         sim.Io.Focus = null;
-        var preview = new VibrationEffect(VibrationTarget.LeftTrigger, 15, 60);
+        var preview = new VibrationEffect(VibrationMotors.LeftTrigger, 15, 60);
         Equal(PreviewResult.NoController, sim.Step(new Pad(), allowPreview: true, preview: preview).Preview);
 
         var device = new SimulatedTriggerController { CanVibrate = false };
@@ -324,7 +335,7 @@ internal static class Tests
         Equal(PreviewResult.Failed, sim.Step(new Pad(), allowPreview: true, preview: preview).Preview);
         Equal(0, sim.Io.Motors.Count);
 
-        var legacy = new Simulation { Settings = Defaults with { VibrationMode = VibrationMode.Triggers } };
+        var legacy = new Simulation { Settings = Defaults with { GlobalVibrationMotors = VibrationMotors.BothTriggers } };
         var foregroundOnly = new SimulatedTriggerController { SupportsBackgroundVibration = false, XInputSlot = null };
         legacy.Io.TriggerController = foregroundOnly;
         var status = legacy.Step(new Pad());
@@ -342,10 +353,10 @@ internal static class Tests
     {
         var preset = new MappingPreset(Guid.NewGuid(), "四马达试震",
             System.Collections.Immutable.ImmutableDictionary<Buttons, Binding>.Empty
-            .Add(Buttons.LT, Binding.Key(0x25, new(VibrationTarget.LeftGrip)))
-            .Add(Buttons.RT, Binding.Key(0x27, new(VibrationTarget.RightGrip)))
-            .Add(Buttons.LB, Binding.Key(0x78, new(VibrationTarget.LeftTrigger)))
-            .Add(Buttons.RB, Binding.Key(0x79, new(VibrationTarget.RightTrigger))));
+            .Add(Buttons.LT, Binding.Key(0x25, ButtonVibration.Custom(VibrationMotors.LeftGrip)))
+            .Add(Buttons.RT, Binding.Key(0x27, ButtonVibration.Custom(VibrationMotors.RightGrip)))
+            .Add(Buttons.LB, Binding.Key(0x78, ButtonVibration.Custom(VibrationMotors.LeftTrigger)))
+            .Add(Buttons.RB, Binding.Key(0x79, ButtonVibration.Custom(VibrationMotors.RightTrigger))));
         var sim = new Simulation { Settings = Defaults with { Presets = [preset], ActivePreset = preset.Id } };
         var device = new SimulatedTriggerController();
         sim.Io.TriggerController = device;
@@ -384,8 +395,8 @@ internal static class Tests
             Presets = [preset with
             {
                 Bindings = preset.Bindings
-                    .Add(Buttons.LB, Binding.Key(0x31, new(VibrationTarget.LeftTrigger)))
-                    .Add(Buttons.RB, Binding.Key(0x32, new(VibrationTarget.RightTrigger)))
+                    .Add(Buttons.LB, Binding.Key(0x31, ButtonVibration.Custom(VibrationMotors.LeftTrigger)))
+                    .Add(Buttons.RB, Binding.Key(0x32, ButtonVibration.Custom(VibrationMotors.RightTrigger)))
             }]
         };
         var device = new SimulatedTriggerController { XInputSlot = null, Input = new Pad() };
@@ -413,19 +424,34 @@ internal static class Tests
 
     private static void PerButtonVibrationModes()
     {
-        var preset = new MappingPreset(Guid.NewGuid(), "逐键震动",
+        var preset = new MappingPreset(Guid.NewGuid(), "逐键多选震动",
             System.Collections.Immutable.ImmutableDictionary<Buttons, Binding>.Empty
-            .Add(Buttons.A, Binding.Key(0x41, new(VibrationTarget.LeftGrip)))
-            .Add(Buttons.B, Binding.Key(0x42, new(VibrationTarget.RightGrip)))
-            .Add(Buttons.X, Binding.Key(0x58, new(VibrationTarget.BothTriggers)))
-            .Add(Buttons.Y, Binding.Key(0x59, new(VibrationTarget.FollowGlobal)))
-            .Add(Buttons.Left, Binding.Key(0x25, new(VibrationTarget.FollowGlobal)))
-            .Add(Buttons.L3, new(BindingAction.LeftClick, default, new(VibrationTarget.BothGrips))));
+            .Add(Buttons.LT, Binding.Key(0x25, ButtonVibration.Custom(VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip)))
+            .Add(Buttons.RT, Binding.Key(0x27, ButtonVibration.Custom(VibrationMotors.All)))
+            .Add(Buttons.A, Binding.Key(0x41, ButtonVibration.Custom(VibrationMotors.LeftGrip)))
+            .Add(Buttons.B, Binding.Key(0x42, ButtonVibration.Custom(VibrationMotors.RightGrip)))
+            .Add(Buttons.X, Binding.Key(0x58, ButtonVibration.Custom(VibrationMotors.BothTriggers)))
+            .Add(Buttons.Y, Binding.Key(0x59, ButtonVibration.Global()))
+            .Add(Buttons.L3, new(BindingAction.LeftClick, default, ButtonVibration.Custom(VibrationMotors.BothGrips))));
 
-        var settings = Defaults with { Presets = [preset], ActivePreset = preset.Id, VibrationMode = VibrationMode.Triggers };
+        var settings = Defaults with
+        {
+            Presets = [preset], ActivePreset = preset.Id,
+            GlobalVibrationMotors = VibrationMotors.RightTrigger | VibrationMotors.LeftGrip
+        };
         var sim = new Simulation { Settings = settings };
         var device = new SimulatedTriggerController();
         sim.Io.TriggerController = device;
+        sim.Step();
+
+        // LT: LeftTrigger + LeftGrip simultaneously
+        sim.Step(new(0, LT: 200));
+        Equal(new RumbleState(LeftGrip: 9830, LeftTrigger: 9830), device.Motors.Last());
+        sim.Step();
+
+        // RT: All 4 motors simultaneously
+        sim.Step(new(0, RT: 200));
+        Equal(new RumbleState(9830, 9830, 9830, 9830), device.Motors.Last());
         sim.Step();
 
         sim.Step(new(Buttons.A));
@@ -440,17 +466,12 @@ internal static class Tests
         Equal(new RumbleState(LeftTrigger: 9830, RightTrigger: 9830), device.Motors.Last());
         sim.Step();
 
-        // Y is right-side -> FollowGlobal in Triggers mode resolves to RightTrigger
+        // Y follows custom GlobalVibrationMotors (RightTrigger | LeftGrip)
         sim.Step(new(Buttons.Y));
-        Equal(new RumbleState(RightTrigger: 9830), device.Motors.Last());
+        Equal(new RumbleState(LeftGrip: 9830, RightTrigger: 9830), device.Motors.Last());
         sim.Step();
 
-        // D-Pad Left is left-side -> FollowGlobal in Triggers mode resolves to LeftTrigger
-        sim.Step(new(Buttons.Left));
-        Equal(new RumbleState(LeftTrigger: 9830), device.Motors.Last());
-        sim.Step();
-
-        // L3 LeftClick -> BothGrips (always routed via XInput when available so background rumble works)
+        // L3 LeftClick -> BothGrips (routed via XInput when available)
         sim.Step(new(Buttons.L3));
         Equal((0, (ushort)9830, (ushort)9830), sim.Io.Motors.Last());
     }
@@ -459,13 +480,13 @@ internal static class Tests
     {
         var preset = new MappingPreset(Guid.NewGuid(), "自定义强度",
             System.Collections.Immutable.ImmutableDictionary<Buttons, Binding>.Empty
-            .Add(Buttons.A, Binding.Key(0x41, new(VibrationTarget.RightGrip, Percent: 50, Milliseconds: 120)))
-            .Add(Buttons.B, Binding.Key(0x42, new(VibrationTarget.LeftGrip))));
+            .Add(Buttons.A, Binding.Key(0x41, ButtonVibration.Custom(VibrationMotors.RightGrip, percent: 50, milliseconds: 120)))
+            .Add(Buttons.B, Binding.Key(0x42, ButtonVibration.Custom(VibrationMotors.LeftGrip))));
 
         var settings = Defaults with
         {
             Presets = [preset], ActivePreset = preset.Id,
-            VibrationMode = VibrationMode.Grips, VibrationPercent = 20, VibrationMilliseconds = 40
+            GlobalVibrationMotors = VibrationMotors.BothGrips, VibrationPercent = 20, VibrationMilliseconds = 40
         };
         var sim = new Simulation { Settings = settings };
         sim.Step();
@@ -491,8 +512,8 @@ internal static class Tests
             var file = new PreferencesFile(path);
             file.Save(settings);
             var loaded = file.Load();
-            Equal(new ButtonVibration(VibrationTarget.RightGrip, 50, 120), loaded.Presets[0].Bindings[Buttons.A].Vibration);
-            Equal(new ButtonVibration(VibrationTarget.LeftGrip, null, null), loaded.Presets[0].Bindings[Buttons.B].Vibration);
+            Equal(ButtonVibration.Custom(VibrationMotors.RightGrip, 50, 120), loaded.Presets[0].Bindings[Buttons.A].Vibration);
+            Equal(ButtonVibration.Custom(VibrationMotors.LeftGrip), loaded.Presets[0].Bindings[Buttons.B].Vibration);
         }
         finally
         {
@@ -848,14 +869,14 @@ internal static class Tests
                     .Add(Buttons.Y, new(BindingAction.Keyboard, new(0x5A, Modifiers.Control)))
             };
             var updated = Defaults with { MouseSpeed = 1600, Enabled = false, ActivePreset = Defaults.Presets[1].Id,
-                VibrationMode = VibrationMode.Triggers,
+                GlobalVibrationMotors = VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip,
                 Presets = Defaults.Presets.SetItem(2, custom) };
             file.Save(updated);
             var loaded = file.Load();
             Equal(1600, loaded.MouseSpeed);
             True(!loaded.Enabled);
             Equal(updated.ActivePreset, loaded.ActivePreset);
-            Equal(VibrationMode.Triggers, loaded.VibrationMode);
+            Equal(VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip, loaded.GlobalVibrationMotors);
             for (int index = 0; index < updated.Presets.Length; index++)
             {
                 var expected = updated.Presets[index];
@@ -874,7 +895,7 @@ internal static class Tests
                 file.Save(empty);
             }
             foreach (string broken in new[] { "not JSON", "null", """{"RightDeadZone":101}""",
-                """{"ActivePreset":4}""", """{"VibrationMode":2}""", """{"Presets":null}""",
+                """{"ActivePreset":4}""", """{"VibrationMode":2}""", """{"GlobalVibrationMotors":99}""", """{"Presets":null}""",
                 """{"Presets":[]}""",
                 """{"Presets":{"Kindle":{"Bindings":null}}}""" })
             {
@@ -910,7 +931,7 @@ internal static class Tests
             Equal(Defaults.ActivePreset, migrated.ActivePreset);
             Equal(1300, migrated.MouseSpeed);
             Equal(33, migrated.VibrationPercent);
-            Equal(VibrationMode.Grips, migrated.VibrationMode);
+            Equal(VibrationMotors.BothGrips, migrated.GlobalVibrationMotors);
             True(!migrated.Enabled);
             True(Defaults.Presets[0].Bindings.OrderBy(x => x.Key)
                 .SequenceEqual(migrated.CurrentPreset!.Bindings.OrderBy(x => x.Key)));
@@ -967,6 +988,25 @@ internal static class Tests
             Equal(BindingAction.ScrollPage, bindings[Buttons.RightStickDown].Action);
             file.Save(migrated);
             True(!File.ReadAllText(path).Contains("UseReadingSticks", StringComparison.Ordinal));
+
+            // Legacy VibrationMode + per-button Target migration check
+            File.WriteAllText(path, """
+                {"VibrationMode":1,"ActivePreset":"00000000-0000-0000-0000-000000000001","Presets":[
+                    {"Id":"00000000-0000-0000-0000-000000000001","Name":"旧震动配置","Bindings":{
+                        "LT":{"Action":1,"Vibration":{"Target":0}},
+                        "RT":{"Action":2,"Vibration":{"Target":2,"Percent":40,"Milliseconds":90}},
+                        "A":{"Action":2,"Vibration":{"Target":5}},
+                        "B":{"Action":1,"Vibration":{"Target":1}}
+                    }}
+                ]}
+                """);
+            migrated = file.Load();
+            Equal(VibrationMotors.BothTriggers, migrated.GlobalVibrationMotors);
+            var vibBindings = migrated.CurrentPreset!.Bindings;
+            Equal(ButtonVibration.Global(), vibBindings[Buttons.LT].Vibration);
+            Equal(ButtonVibration.Custom(VibrationMotors.LeftTrigger, 40, 90), vibBindings[Buttons.RT].Vibration);
+            Equal(ButtonVibration.Custom(VibrationMotors.LeftGrip), vibBindings[Buttons.A].Vibration);
+            Equal(ButtonVibration.Off, vibBindings[Buttons.B].Vibration);
         }
         finally
         {
@@ -1184,7 +1224,7 @@ internal static class Tests
         foreach (var mode in Enum.GetValues<KeyTrigger>())
         {
             var binding = new Binding(BindingAction.Keyboard, new(0, Keys: [0xA2, 0x4C]),
-                new(VibrationTarget.None), mode);
+                ButtonVibration.Off, mode);
             var preset = Defaults.Presets[2] with { Bindings = Defaults.Presets[2].Bindings.Add(Buttons.LT, binding) };
             var sim = new Simulation { Settings = Defaults with { Presets = [preset], ActivePreset = preset.Id } };
             sim.Step();
@@ -1262,7 +1302,7 @@ internal static class Tests
     {
         var sim = new Simulation();
         var preset = Defaults.Presets[2] with { Bindings = Defaults.Presets[2].Bindings.Add(Buttons.View,
-            new(BindingAction.Vibration, Vibration: new(VibrationTarget.RightGrip, 30, 70))) };
+            new(BindingAction.Vibration, Vibration: ButtonVibration.Custom(VibrationMotors.RightGrip, 30, 70))) };
         sim.Settings = Defaults with { Presets = Defaults.Presets.SetItem(2, preset), ActivePreset = preset.Id };
         True(sim.Settings.IsValid);
         sim.Step();

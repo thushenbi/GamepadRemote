@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using KindleController.Core;
 using Binding = KindleController.Core.Binding;
@@ -26,10 +28,12 @@ internal sealed class SettingsForm : Form
     private static readonly Color AccentEmerald = Color.FromArgb(16, 185, 129);
     private static readonly Color AccentAmber = Color.FromArgb(251, 191, 36);
 
-    private static readonly VibrationTarget[] TargetOptions =
+    private static readonly (VibrationMotors Motor, string Label, Color Accent)[] MotorOptions =
     [
-        VibrationTarget.FollowGlobal, VibrationTarget.None, VibrationTarget.LeftTrigger, VibrationTarget.RightTrigger,
-        VibrationTarget.BothTriggers, VibrationTarget.LeftGrip, VibrationTarget.RightGrip, VibrationTarget.BothGrips
+        (VibrationMotors.LeftTrigger, "左扳机", ControllerCanvasControl.CyanMotor),
+        (VibrationMotors.RightTrigger, "右扳机", ControllerCanvasControl.AmberMotor),
+        (VibrationMotors.LeftGrip, "左握把", ControllerCanvasControl.LeftGripMotor),
+        (VibrationMotors.RightGrip, "右握把", ControllerCanvasControl.RightGripMotor)
     ];
 
     private static readonly (KeyTrigger Trigger, string Label)[] TriggerOptions =
@@ -67,10 +71,12 @@ internal sealed class SettingsForm : Form
     private readonly Label controllerBadge, viewHint, presetStatusLabel, mappingStatusLabel, footerStatus, noticeLabel;
     private readonly Button enableBtn, pauseBtn, saveBtn;
 
-    // Global vibration controls (bottom bar under canvas)
-    private readonly ComboBox globalVibMode;
+    // Global vibration controls (inside Global Parameters inspector)
+    private readonly Dictionary<VibrationMotors, MotorToggleButton> globalMotorButtons = [];
+    private readonly Button globalVibNoneBtn, testGlobalVibBtn;
+    private readonly Label globalVibHint;
+    private readonly TrackBar globalVibPercentTrack, globalVibMsTrack;
     private readonly NumericUpDown globalVibPercent, globalVibMs;
-    private readonly Button previewLeftBtn, previewRightBtn;
 
     // Inspector panels
     private readonly Panel inspectorHost;
@@ -80,12 +86,13 @@ internal sealed class SettingsForm : Form
     // Button inspector controls
     private readonly Button mappingBox;
     private readonly Button recordKeyBtn, clearBindingBtn, resetBindingBtn, testButtonVibBtn;
+    private readonly Button followGlobalBtn, noVibBtn;
     private readonly Control triggerSection;
     private readonly Dictionary<KeyTrigger, Button> triggerButtons = [];
     private readonly Label keyTriggerHint, chordHint, vibResolvedHint;
     private readonly Panel stickQuickCard;
     private readonly Label stickQuickTitle;
-    private readonly Dictionary<VibrationTarget, Button> targetButtons = [];
+    private readonly Dictionary<VibrationMotors, MotorToggleButton> motorButtons = [];
     private readonly CheckBox customStrengthCheck;
     private readonly TrackBar buttonPercentTrack, buttonMsTrack;
     private readonly NumericUpDown buttonPercentNum, buttonMsNum;
@@ -96,6 +103,7 @@ internal sealed class SettingsForm : Form
     private readonly NumericUpDown globalMouseNum, globalLeftDzNum, globalScrollNum, globalRightDzNum, globalTriggerNum;
 
     private ImmutableArray<MappingPreset> drafts;
+    private VibrationMotors globalMotors;
     private Guid? activePresetId;
     private string activePresetName = "未选择预设";
     private bool updatingUi;
@@ -106,9 +114,6 @@ internal sealed class SettingsForm : Form
     private int nextPreviewId;
     private int? pendingPreviewId;
     private string previewFeedback = "";
-
-    private VibrationMode SelectedGlobalMode =>
-        globalVibMode.SelectedIndex == 1 ? VibrationMode.Triggers : VibrationMode.Grips;
 
     private MappingPreset? SelectedPreset =>
         presetPicker.SelectedIndex >= 0 && presetPicker.SelectedIndex < drafts.Length
@@ -124,6 +129,7 @@ internal sealed class SettingsForm : Form
         this.setEditingBindings = setEditingBindings;
         this.setPreviewAvailable = setPreviewAvailable;
         drafts = settings.Presets;
+        globalMotors = settings.GlobalVibrationMotors;
         activePresetId = settings.ActivePreset;
         activePresetName = settings.CurrentPreset?.Name ?? "未选择预设";
 
@@ -422,33 +428,63 @@ internal sealed class SettingsForm : Form
 
         // Card 2: Per-Button Vibration
         var vibCard = CreateCard("震动反馈（逐键独立配置）");
-        var motorGrid = new TableLayoutPanel
+        var modeRow = new TableLayoutPanel
         {
-            ColumnCount = 4, RowCount = 2, Width = 324, Height = 68, Margin = new Padding(0, 2, 0, 6),
+            ColumnCount = 2, RowCount = 1, Width = 324, Height = 32, Margin = new Padding(0, 2, 0, 6),
             BackColor = Color.Transparent
         };
-        for (int c = 0; c < 4; c++)
-            motorGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        for (int r = 0; r < 2; r++)
-            motorGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        modeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        modeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
-        for (int i = 0; i < TargetOptions.Length; i++)
+        followGlobalBtn = new Button
         {
-            var target = TargetOptions[i];
-            string label = ControllerCanvasControl.ShortTargetName(target);
-            var btn = new Button
-            {
-                Text = label, Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
-                Margin = new Padding(2), Padding = Padding.Empty, Cursor = Cursors.Hand,
-                Font = new Font("Microsoft YaHei UI", 8.2f),
-                BackColor = InputBg, ForeColor = TextPrimary, AccessibleName = $"震动目标_{label}"
-            };
-            btn.FlatAppearance.BorderColor = BorderCol;
-            btn.FlatAppearance.BorderSize = 1;
-            btn.Click += (_, _) => OnButtonVibrationTargetPicked(target);
-            targetButtons[target] = btn;
-            motorGrid.Controls.Add(btn, i % 4, i / 4);
-        }
+            Text = "跟随全局", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
+            Margin = new Padding(0, 0, 3, 0), Padding = Padding.Empty,
+            Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold),
+            BackColor = InputBg, ForeColor = TextPrimary, AccessibleName = "震动模式_跟随全局"
+        };
+        followGlobalBtn.FlatAppearance.BorderColor = BorderCol;
+        followGlobalBtn.FlatAppearance.BorderSize = 1;
+        followGlobalBtn.Click += (_, _) => OnFollowGlobalPicked();
+
+        noVibBtn = new Button
+        {
+            Text = "无震动", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
+            Margin = new Padding(3, 0, 0, 0), Padding = Padding.Empty,
+            Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold),
+            BackColor = InputBg, ForeColor = TextPrimary, AccessibleName = "震动模式_无震动"
+        };
+        noVibBtn.FlatAppearance.BorderColor = BorderCol;
+        noVibBtn.FlatAppearance.BorderSize = 1;
+        noVibBtn.Click += (_, _) => OnNoVibrationPicked();
+
+        modeRow.Controls.Add(followGlobalBtn, 0, 0);
+        modeRow.Controls.Add(noVibBtn, 1, 0);
+
+        var motorHeaderRow = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 1, Width = 324, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(324, 0), Margin = new Padding(0, 0, 0, 4),
+            BackColor = Color.Transparent
+        };
+        motorHeaderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        motorHeaderRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        motorHeaderRow.Controls.Add(new Label
+        {
+            Text = "震动马达（2×2 多选）", ForeColor = TextMuted, AutoSize = true,
+            Margin = new Padding(0, 2, 0, 2), Font = new Font("Microsoft YaHei UI", 8.2f)
+        }, 0, 0);
+        var gotoGlobalLink = new LinkLabel
+        {
+            Text = "去全局参数修改 →", AutoSize = true, LinkColor = AccentCyan, ActiveLinkColor = Color.White,
+            VisitedLinkColor = AccentCyan, LinkBehavior = LinkBehavior.HoverUnderline,
+            Font = new Font("Microsoft YaHei UI", 8.2f), Margin = new Padding(0, 2, 0, 2),
+            AccessibleName = "前往全局震动参数"
+        };
+        gotoGlobalLink.LinkClicked += (_, _) => SelectCanvasTarget(CanvasSelection.Global);
+        motorHeaderRow.Controls.Add(gotoGlobalLink, 1, 0);
+
+        var motorGrid = CreateMotorGrid("震动目标", motorButtons, OnButtonMotorToggled);
 
         vibResolvedHint = new Label
         {
@@ -469,7 +505,7 @@ internal sealed class SettingsForm : Form
         testButtonVibBtn.Size = new Size(322, 32);
         testButtonVibBtn.Margin = new Padding(0, 6, 0, 0);
 
-        vibCard.Controls.AddRange([motorGrid, vibResolvedHint, customStrengthCheck, pctRow, msRow, testButtonVibBtn]);
+        vibCard.Controls.AddRange([modeRow, motorHeaderRow, motorGrid, vibResolvedHint, customStrengthCheck, pctRow, msRow, testButtonVibBtn]);
 
         // Card 3a: Contextual trigger threshold
         triggerExtraCard = CreateCard("扳机触发阈值（0–255）");
@@ -510,6 +546,37 @@ internal sealed class SettingsForm : Form
             FlowDirection = FlowDirection.TopDown, WrapContents = false,
             BackColor = Color.Transparent, Padding = new Padding(0, 2, 0, 10), Visible = false
         };
+
+        var globalVibCard = CreateCard("全局默认震动（供「跟随全局」按键使用）");
+        var globalMotorGrid = CreateMotorGrid("全局震动", globalMotorButtons, OnGlobalMotorToggled);
+
+        globalVibNoneBtn = new Button
+        {
+            Text = "清空（全局无震动）", Width = 324, Height = 30, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
+            BackColor = InputBg, ForeColor = TextMuted, Margin = new Padding(0, 0, 0, 6),
+            Font = new Font("Microsoft YaHei UI", 8.4f), AccessibleName = "全局震动_无震动"
+        };
+        globalVibNoneBtn.FlatAppearance.BorderColor = BorderCol;
+        globalVibNoneBtn.FlatAppearance.BorderSize = 1;
+        globalVibNoneBtn.Click += (_, _) => OnGlobalClearMotors();
+
+        globalVibHint = new Label
+        {
+            AutoSize = true, MaximumSize = new Size(322, 0), ForeColor = TextMuted,
+            Margin = new Padding(0, 0, 0, 4), Text = ""
+        };
+
+        (globalVibPercentTrack, globalVibPercent, var globalPctRow) = SliderRow("默认强度", "全局震动强度", 0, 100, settings.VibrationPercent, 1, OnGlobalVibrationParamsChanged);
+        (globalVibMsTrack, globalVibMs, var globalMsRow) = SliderRow("默认时长", "全局震动时长", 10, 250, settings.VibrationMilliseconds, 5, OnGlobalVibrationParamsChanged);
+
+        testGlobalVibBtn = PrimaryButton("试震全局默认效果", PreviewGlobal);
+        testGlobalVibBtn.AccessibleName = "试震全局默认效果";
+        testGlobalVibBtn.AutoSize = false;
+        testGlobalVibBtn.Size = new Size(322, 32);
+        testGlobalVibBtn.Margin = new Padding(0, 6, 0, 0);
+
+        globalVibCard.Controls.AddRange([globalMotorGrid, globalVibNoneBtn, globalVibHint, globalPctRow, globalMsRow, testGlobalVibBtn]);
+
         var globalCard = CreateCard("全局固定速度与死区参数");
         globalMouseNum = StyledNumber(100, 2500, settings.MouseSpeed, 50, "全局鼠标速度", 82);
         globalLeftDzNum = StyledNumber(5, 60, settings.LeftDeadZone, 1, "全局左摇杆死区", 82);
@@ -528,7 +595,7 @@ internal sealed class SettingsForm : Form
             LabeledInline("右摇杆死区（%）", globalRightDzNum),
             LabeledInline("扳机触发阈值（0–255）", globalTriggerNum)
         ]);
-        globalInspector.Controls.Add(globalCard);
+        globalInspector.Controls.AddRange([globalVibCard, globalCard]);
 
         inspectorHost.Controls.AddRange([buttonInspector, globalInspector]);
 
@@ -564,56 +631,8 @@ internal sealed class SettingsForm : Form
         canvasTopBar.Controls.Add(viewToggleRow, 0, 0);
         canvasTopBar.Controls.Add(viewHint, 1, 0);
 
-        var globalVibBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = true, BackColor = SubBarBg, Padding = new Padding(12, 7, 12, 7)
-        };
-        globalVibBar.Paint += (_, e) =>
-        {
-            using var pen = new Pen(BorderCol);
-            e.Graphics.DrawLine(pen, 0, 0, globalVibBar.Width, 0);
-        };
-        globalVibMode = StyledCombo(136, "震动模式");
-        globalVibMode.Items.AddRange(["双握把同步短震", "同侧扳机轻震"]);
-        globalVibMode.SelectedIndex = settings.VibrationMode == VibrationMode.Triggers ? 1 : 0;
-        globalVibPercent = StyledNumber(0, 100, settings.VibrationPercent, 1, "全局震动强度", 56);
-        globalVibMs = StyledNumber(10, 250, settings.VibrationMilliseconds, 5, "全局震动时长", 60);
-        previewLeftBtn = SmallButton("试左侧", () => PreviewGlobal(Buttons.LT));
-        previewRightBtn = SmallButton("试右侧", () => PreviewGlobal(Buttons.RT));
-
-        globalVibMode.SelectedIndexChanged += (_, _) =>
-        {
-            if (updatingUi) return;
-            pendingPreviewId = null;
-            previewFeedback = "";
-            MarkDirty();
-            RefreshCanvasAndInspector();
-            UpdatePreviewAvailability();
-        };
-        globalVibPercent.ValueChanged += (_, _) =>
-        {
-            if (updatingUi) return;
-            MarkDirty();
-            RefreshCanvasAndInspector();
-        };
-        globalVibMs.ValueChanged += (_, _) =>
-        {
-            if (updatingUi) return;
-            MarkDirty();
-            RefreshCanvasAndInspector();
-        };
-
-        globalVibBar.Controls.AddRange([
-            MutedLabel("全局默认震动", new Padding(0, 6, 6, 0)), globalVibMode,
-            MutedLabel("强度%", new Padding(10, 6, 4, 0)), globalVibPercent,
-            MutedLabel("时长ms", new Padding(8, 6, 4, 0)), globalVibMs,
-            previewLeftBtn, previewRightBtn
-        ]);
-
         centerContainer.Controls.Add(canvas);
         centerContainer.Controls.Add(canvasTopBar);
-        centerContainer.Controls.Add(globalVibBar);
 
         // Assemble root docking order (Fill added first, then Right, Top, Bottom)
         Controls.Add(centerContainer);
@@ -666,6 +685,7 @@ internal sealed class SettingsForm : Form
     }
 
     internal void SelectButtonForTest(Buttons button) => SelectCanvasTarget(CanvasSelection.ForButton(button));
+    internal void SelectGlobalForTest() => SelectCanvasTarget(CanvasSelection.Global);
     internal void SetViewModeForTest(CanvasViewMode mode) => SetViewMode(mode);
 
     private void ToggleFollowPad()
@@ -757,7 +777,7 @@ internal sealed class SettingsForm : Form
         }
         if (prevTriggers != triggersAvailable || prevGrips != gripsAvailable || prevBackgroundTriggers != backgroundTriggers)
         {
-            canvas.SetState(SelectedPreset, SelectedGlobalMode, (int)globalVibPercent.Value, (int)globalVibMs.Value, triggersAvailable);
+            canvas.SetState(SelectedPreset, globalMotors, (int)globalVibPercent.Value, (int)globalVibMs.Value, triggersAvailable);
             RefreshInspector();
         }
         else
@@ -768,7 +788,7 @@ internal sealed class SettingsForm : Form
 
     private Preferences BuildPreferences() => new()
     {
-        VibrationMode = SelectedGlobalMode,
+        GlobalVibrationMotors = globalMotors,
         VibrationPercent = (int)globalVibPercent.Value,
         VibrationMilliseconds = (int)globalVibMs.Value,
         MouseSpeed = (int)globalMouseNum.Value,
@@ -901,7 +921,7 @@ internal sealed class SettingsForm : Form
 
     private void RefreshCanvasAndInspector()
     {
-        canvas.SetState(SelectedPreset, SelectedGlobalMode, (int)globalVibPercent.Value, (int)globalVibMs.Value, triggersAvailable);
+        canvas.SetState(SelectedPreset, globalMotors, (int)globalVibPercent.Value, (int)globalVibMs.Value, triggersAvailable);
         RefreshInspector();
     }
 
@@ -916,6 +936,10 @@ internal sealed class SettingsForm : Form
 
             buttonInspector.Visible = sel.Kind == CanvasTargetKind.Button;
             globalInspector.Visible = sel.Kind == CanvasTargetKind.Global;
+            bool isGlobalSelected = sel.Kind == CanvasTargetKind.Global;
+            globalSettingsBtn.BackColor = isGlobalSelected ? AccentCyan : CardBg;
+            globalSettingsBtn.ForeColor = isGlobalSelected ? Color.White : TextPrimary;
+            globalSettingsBtn.FlatAppearance.BorderColor = isGlobalSelected ? AccentCyan : BorderCol;
 
             if (sel.Kind == CanvasTargetKind.Button)
             {
@@ -994,43 +1018,45 @@ internal sealed class SettingsForm : Form
                 if (isStick)
                     stickQuickTitle.Text = isLeftStick ? "整根左摇杆一键套用" : "整根右摇杆一键套用";
 
-                var vib = hasBinding ? binding.EffectiveVibration(btn) : new ButtonVibration(VibrationTarget.None);
-                var resolved = VibrationResolver.ResolveTarget(vib.Target, SelectedGlobalMode, btn);
+                var vib = hasBinding ? binding.EffectiveVibration(btn) : ButtonVibration.Off;
+                var resolved = VibrationResolver.ResolveMotors(vib, globalMotors);
                 int effectivePct = vib.Percent ?? (int)globalVibPercent.Value;
                 int effectiveMs = vib.Milliseconds ?? (int)globalVibMs.Value;
 
-                foreach (var target in TargetOptions)
+                bool isFollow = vib.FollowGlobal;
+                bool isOff = vib.IsOff;
+                StyleModeButton(followGlobalBtn, isFollow, AccentCyan);
+                StyleModeButton(noVibBtn, isOff, Color.FromArgb(148, 163, 184));
+
+                foreach (var (motor, _, _) in MotorOptions)
                 {
-                    var tBtn = targetButtons[target];
-                    var accent = target == VibrationTarget.FollowGlobal ? AccentCyan : ControllerCanvasControl.ColorForTarget(target);
-                    var labelColor = VibrationResolver.UsesGripMotors(target) ? accent : TextPrimary;
-                    bool isSelected = vib.Target == target;
-                    tBtn.BackColor = isSelected ? Color.FromArgb(34, accent) : InputBg;
-                    tBtn.ForeColor = isSelected ? Color.White : labelColor;
-                    tBtn.FlatAppearance.BorderColor = isSelected ? accent : BorderCol;
-                    tBtn.FlatAppearance.BorderSize = isSelected ? 2 : 1;
+                    var mBtn = motorButtons[motor];
+                    bool lit = (resolved & motor) != 0;
+                    mBtn.SetToggleState(lit, isFollow);
                 }
 
-                if (resolved == VibrationTarget.None)
+                if (resolved == VibrationMotors.None)
                 {
                     vibResolvedHint.ForeColor = TextMuted;
-                    vibResolvedHint.Text = "此按键触发时不震动。";
+                    vibResolvedHint.Text = isFollow
+                        ? "跟随全局（当前全局默认未启用马达）。"
+                        : "此按键触发时不震动。";
                 }
                 else if (VibrationResolver.UsesTriggerMotors(resolved) && !backgroundTriggers)
                 {
                     vibResolvedHint.ForeColor = AccentAmber;
                     string capability = triggersAvailable ? "当前接口仅支持设置窗口试震" : "等待检测扳机马达";
-                    vibResolvedHint.Text = $"目标：{ControllerCanvasControl.ShortTargetName(resolved)}马达 · {effectivePct}% · {effectiveMs}ms（{capability}）";
+                    vibResolvedHint.Text = $"目标：{ControllerCanvasControl.FullMotorsName(resolved)} · {effectivePct}% · {effectiveMs}ms（{capability}）";
                 }
                 else
                 {
                     vibResolvedHint.ForeColor = TextMuted;
-                    string src = vib.Target == VibrationTarget.FollowGlobal ? "（跟随全局模式）" : "";
+                    string src = isFollow ? "（跟随全局）" : "";
                     string paramSrc = vib.Percent.HasValue || vib.Milliseconds.HasValue ? "自定义参数" : "跟随全局参数";
-                    vibResolvedHint.Text = $"实际驱动：{ControllerCanvasControl.ShortTargetName(resolved)}马达{src} · {effectivePct}% · {effectiveMs}ms（{paramSrc}）";
+                    vibResolvedHint.Text = $"实际驱动：{ControllerCanvasControl.FullMotorsName(resolved)}{src} · {effectivePct}% · {effectiveMs}ms（{paramSrc}）";
                 }
 
-                bool canEditStrength = hasBinding && resolved != VibrationTarget.None;
+                bool canEditStrength = hasBinding && resolved != VibrationMotors.None;
                 bool isCustomParams = hasBinding && (vib.Percent.HasValue || vib.Milliseconds.HasValue);
                 customStrengthCheck.Enabled = canEditStrength;
                 customStrengthCheck.Checked = isCustomParams;
@@ -1055,8 +1081,18 @@ internal sealed class SettingsForm : Form
             else
             {
                 inspTitle.Text = "全局参数";
-                inspSubTag.Text = "适用于所有预设的固定速度、死区与触发阈值";
+                inspSubTag.Text = "所有「跟随全局」按键的默认震动与固定速度、死区参数";
                 inspSubTag.ForeColor = TextMuted;
+
+                foreach (var (motor, _, _) in MotorOptions)
+                    globalMotorButtons[motor].SetToggleState((globalMotors & motor) != 0, false);
+
+                globalVibNoneBtn.Enabled = globalMotors != VibrationMotors.None;
+                globalVibHint.Text = globalMotors == VibrationMotors.None
+                    ? "当前全局默认：无震动"
+                    : $"已选：{ControllerCanvasControl.FullMotorsName(globalMotors)}";
+                globalVibPercentTrack.Value = Math.Clamp((int)globalVibPercent.Value, 0, 100);
+                globalVibMsTrack.Value = Math.Clamp((int)globalVibMs.Value, 10, 250);
             }
         }
         finally
@@ -1112,7 +1148,7 @@ internal sealed class SettingsForm : Form
                 if (!map.TryGetValue(b, out var old) || old.Action == BindingAction.Vibration)
                     return map;
                 var vib = old.EffectiveVibration(b);
-                return vib.Target == VibrationTarget.None
+                return vib.IsOff
                     ? map.Remove(b)
                     : map.SetItem(b, new(BindingAction.Vibration, Vibration: vib));
             }
@@ -1229,7 +1265,7 @@ internal sealed class SettingsForm : Form
             var vibration = binding.EffectiveVibration(btn);
             return preset with
             {
-                Bindings = vibration.Target == VibrationTarget.None
+                Bindings = vibration.IsOff
                     ? preset.Bindings.Remove(btn)
                     : preset.Bindings.SetItem(btn, new(BindingAction.Vibration, Vibration: vibration))
             };
@@ -1249,7 +1285,7 @@ internal sealed class SettingsForm : Form
             : preset with { Bindings = preset.Bindings.Remove(btn) });
     }
 
-    private void OnButtonVibrationTargetPicked(VibrationTarget target)
+    private void OnFollowGlobalPicked()
     {
         if (updatingUi || canvas.Selected.Kind != CanvasTargetKind.Button)
             return;
@@ -1258,18 +1294,102 @@ internal sealed class SettingsForm : Form
         {
             bool exists = preset.Bindings.TryGetValue(btn, out var binding);
             if (!exists)
-                binding = new(BindingAction.Vibration, Vibration: new(VibrationTarget.None));
-            if (binding.Action == BindingAction.Vibration && target == VibrationTarget.None)
-                return preset with { Bindings = preset.Bindings.Remove(btn) };
+                binding = new(BindingAction.Vibration, Vibration: ButtonVibration.Global());
             var prev = binding.EffectiveVibration(btn);
-            var nextVib = prev with { Target = target };
+            var nextVib = prev with { FollowGlobal = true, Motors = VibrationMotors.None };
             return preset with { Bindings = preset.Bindings.SetItem(btn, binding with { Vibration = nextVib }) };
         });
+        PulseSelectedButtonPreview(btn);
+    }
+
+    private void OnNoVibrationPicked()
+    {
+        if (updatingUi || canvas.Selected.Kind != CanvasTargetKind.Button)
+            return;
+        var btn = canvas.Selected.Button;
+        MutateSelectedPreset(preset =>
+        {
+            if (!preset.Bindings.TryGetValue(btn, out var binding))
+                return preset;
+            if (binding.Action == BindingAction.Vibration)
+                return preset with { Bindings = preset.Bindings.Remove(btn) };
+            var prev = binding.EffectiveVibration(btn);
+            var nextVib = prev with { FollowGlobal = false, Motors = VibrationMotors.None };
+            return preset with { Bindings = preset.Bindings.SetItem(btn, binding with { Vibration = nextVib }) };
+        });
+    }
+
+    private void OnButtonMotorToggled(VibrationMotors motor)
+    {
+        if (updatingUi || canvas.Selected.Kind != CanvasTargetKind.Button)
+            return;
+        var btn = canvas.Selected.Button;
+        MutateSelectedPreset(preset =>
+        {
+            bool exists = preset.Bindings.TryGetValue(btn, out var binding);
+            if (!exists)
+                binding = new(BindingAction.Vibration, Vibration: ButtonVibration.Off);
+            var prev = binding.EffectiveVibration(btn);
+            var baseMotors = prev.FollowGlobal ? globalMotors : prev.Motors;
+            var nextMotors = baseMotors ^ motor;
+            if (nextMotors == VibrationMotors.None)
+            {
+                if (binding.Action == BindingAction.Vibration)
+                    return preset with { Bindings = preset.Bindings.Remove(btn) };
+                return preset with
+                {
+                    Bindings = preset.Bindings.SetItem(btn,
+                        binding with { Vibration = prev with { FollowGlobal = false, Motors = VibrationMotors.None } })
+                };
+            }
+            var nextVib = prev with { FollowGlobal = false, Motors = nextMotors };
+            return preset with { Bindings = preset.Bindings.SetItem(btn, binding with { Vibration = nextVib }) };
+        });
+        PulseSelectedButtonPreview(btn);
+    }
+
+    private void PulseSelectedButtonPreview(Buttons btn)
+    {
         if (SelectedPreset is { } p && p.Bindings.TryGetValue(btn, out var updated))
         {
-            var eff = VibrationResolver.Resolve(updated.EffectiveVibration(btn), btn, BuildPreferences());
+            var eff = VibrationResolver.Resolve(updated.EffectiveVibration(btn), BuildPreferences());
             canvas.PulseMotors(eff.ToRumble(), eff.Milliseconds);
         }
+    }
+
+    private void OnGlobalMotorToggled(VibrationMotors motor)
+    {
+        if (updatingUi)
+            return;
+        globalMotors ^= motor;
+        pendingPreviewId = null;
+        previewFeedback = "";
+        MarkDirty();
+        RefreshCanvasAndInspector();
+        if (globalMotors != VibrationMotors.None)
+        {
+            var eff = new VibrationEffect(globalMotors, (int)globalVibPercent.Value, (int)globalVibMs.Value);
+            canvas.PulseMotors(eff.ToRumble(), eff.Milliseconds);
+        }
+    }
+
+    private void OnGlobalClearMotors()
+    {
+        if (updatingUi || globalMotors == VibrationMotors.None)
+            return;
+        globalMotors = VibrationMotors.None;
+        pendingPreviewId = null;
+        previewFeedback = "";
+        MarkDirty();
+        RefreshCanvasAndInspector();
+    }
+
+    private void OnGlobalVibrationParamsChanged()
+    {
+        if (updatingUi)
+            return;
+        MarkDirty();
+        RefreshCanvasAndInspector();
     }
 
     private void OnCustomStrengthToggled()
@@ -1336,30 +1456,31 @@ internal sealed class SettingsForm : Form
             !preset.Bindings.TryGetValue(canvas.Selected.Button, out var binding))
             return;
         var btn = canvas.Selected.Button;
-        var effect = VibrationResolver.Resolve(binding.EffectiveVibration(btn), btn, BuildPreferences());
+        var effect = VibrationResolver.Resolve(binding.EffectiveVibration(btn), BuildPreferences());
         SendPreview(effect);
     }
 
-    private void PreviewGlobal(Buttons side)
+    private void PreviewGlobal()
     {
-        var effect = new VibrationEffect(VibrationTarget.FollowGlobal,
-            (int)globalVibPercent.Value, (int)globalVibMs.Value, SelectedGlobalMode, side);
+        if (globalMotors == VibrationMotors.None)
+            return;
+        var effect = new VibrationEffect(globalMotors, (int)globalVibPercent.Value, (int)globalVibMs.Value);
         SendPreview(effect);
     }
 
     private void OnMotorHotspotClicked(CanvasMotorZone zone)
     {
-        var target = zone switch
+        var motor = zone switch
         {
-            CanvasMotorZone.LeftTrigger => VibrationTarget.LeftTrigger,
-            CanvasMotorZone.RightTrigger => VibrationTarget.RightTrigger,
-            CanvasMotorZone.LeftGrip => VibrationTarget.LeftGrip,
-            CanvasMotorZone.RightGrip => VibrationTarget.RightGrip,
-            _ => VibrationTarget.None
+            CanvasMotorZone.LeftTrigger => VibrationMotors.LeftTrigger,
+            CanvasMotorZone.RightTrigger => VibrationMotors.RightTrigger,
+            CanvasMotorZone.LeftGrip => VibrationMotors.LeftGrip,
+            CanvasMotorZone.RightGrip => VibrationMotors.RightGrip,
+            _ => VibrationMotors.None
         };
-        if (target == VibrationTarget.None)
+        if (motor == VibrationMotors.None)
             return;
-        var effect = new VibrationEffect(target, (int)globalVibPercent.Value, (int)globalVibMs.Value, SelectedGlobalMode);
+        var effect = new VibrationEffect(motor, (int)globalVibPercent.Value, (int)globalVibMs.Value);
         SendPreview(effect);
     }
 
@@ -1386,7 +1507,7 @@ internal sealed class SettingsForm : Form
     private void UpdatePreviewAvailability()
     {
         bool anyController = gripsAvailable || triggersAvailable;
-        previewLeftBtn.Enabled = previewRightBtn.Enabled = anyController;
+        testGlobalVibBtn.Enabled = globalMotors != VibrationMotors.None && anyController;
         if (!anyController && string.IsNullOrEmpty(previewFeedback) && !dirty)
         {
             footerStatus.ForeColor = AccentCyan;
@@ -1400,9 +1521,8 @@ internal sealed class SettingsForm : Form
         if (canvas.Selected.Kind == CanvasTargetKind.Button && SelectedPreset is { } preset &&
             preset.Bindings.TryGetValue(canvas.Selected.Button, out var binding))
         {
-            var resolved = VibrationResolver.ResolveTarget(binding.EffectiveVibration(canvas.Selected.Button).Target,
-                SelectedGlobalMode, canvas.Selected.Button);
-            testButtonVibBtn.Enabled = resolved != VibrationTarget.None && anyController;
+            var resolved = VibrationResolver.ResolveMotors(binding.EffectiveVibration(canvas.Selected.Button), globalMotors);
+            testButtonVibBtn.Enabled = resolved != VibrationMotors.None && anyController;
         }
         else
         {
@@ -1435,6 +1555,45 @@ internal sealed class SettingsForm : Form
         button.BackColor = active ? accent : InputBg;
         button.ForeColor = active ? Color.White : TextMuted;
         button.FlatAppearance.BorderColor = active ? accent : BorderCol;
+    }
+
+    private static void StyleModeButton(Button button, bool active, Color accent)
+    {
+        button.BackColor = active ? Color.FromArgb(42, accent) : InputBg;
+        button.ForeColor = active ? Color.White : TextMuted;
+        button.FlatAppearance.BorderColor = active ? accent : BorderCol;
+        button.FlatAppearance.BorderSize = active ? 2 : 1;
+    }
+
+    private static TableLayoutPanel CreateMotorGrid(string accessiblePrefix,
+        Dictionary<VibrationMotors, MotorToggleButton> targetMap, Action<VibrationMotors> onToggle)
+    {
+        var grid = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 2, Width = 324, Height = 78, Margin = new Padding(0, 2, 0, 6),
+            BackColor = Color.Transparent
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+
+        for (int i = 0; i < MotorOptions.Length; i++)
+        {
+            var (motor, label, accent) = MotorOptions[i];
+            int col = i % 2;
+            int row = i / 2;
+            var btn = new MotorToggleButton(label, accent)
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(col == 0 ? 0 : 3, row == 0 ? 0 : 3, col == 0 ? 3 : 0, row == 0 ? 3 : 0),
+                AccessibleName = $"{accessiblePrefix}_{label}"
+            };
+            btn.Click += (_, _) => onToggle(motor);
+            targetMap[motor] = btn;
+            grid.Controls.Add(btn, col, row);
+        }
+        return grid;
     }
 
     private static FlowLayoutPanel CreateCard(string title)
@@ -1579,6 +1738,147 @@ internal sealed class SettingsForm : Form
         btn.FlatAppearance.BorderColor = BorderCol;
         btn.Click += (_, _) => onClick();
         return btn;
+    }
+}
+
+internal sealed class MotorToggleButton : Button
+{
+    private static readonly Color IdleBg = Color.FromArgb(17, 22, 34);
+    private static readonly Color HoverBg = Color.FromArgb(24, 32, 49);
+    private static readonly Color IdleBorder = Color.FromArgb(46, 59, 82);
+    private static readonly Color IdleMark = Color.FromArgb(84, 100, 126);
+
+    private readonly Color accent;
+    private bool isActive;
+    private bool isFollowPreview;
+    private bool isHovered;
+
+    public MotorToggleButton(string label, Color accent)
+    {
+        this.accent = accent;
+        Text = label;
+        FlatStyle = FlatStyle.Flat;
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        FlatAppearance.BorderSize = 0;
+    }
+
+    public void SetToggleState(bool active, bool followPreview)
+    {
+        if (isActive == active && isFollowPreview == followPreview)
+            return;
+        isActive = active;
+        isFollowPreview = followPreview;
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        isHovered = true;
+        Invalidate();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        isHovered = false;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        g.Clear(Parent?.BackColor ?? Color.FromArgb(27, 34, 50));
+
+        var rect = new RectangleF(1.2f, 1.2f, Math.Max(4f, Width - 2.4f), Math.Max(4f, Height - 2.4f));
+        using var path = RoundedRect(rect, 7f);
+
+        Color fillCol = !Enabled
+            ? IdleBg
+            : isActive
+                ? Color.FromArgb(isFollowPreview ? (isHovered ? 46 : 34) : (isHovered ? 66 : 52), accent)
+                : (isHovered ? HoverBg : IdleBg);
+        using (var bg = new SolidBrush(fillCol))
+            g.FillPath(bg, path);
+
+        Color borderCol = !Enabled
+            ? IdleBorder
+            : isActive
+                ? accent
+                : (isHovered ? Color.FromArgb(145, accent) : IdleBorder);
+        using (var pen = new Pen(borderCol, isActive ? (isFollowPreview ? 1.6f : 2.0f) : 1.1f))
+        {
+            if (isActive && isFollowPreview)
+                pen.DashStyle = DashStyle.Dash;
+            g.DrawPath(pen, path);
+        }
+
+        // Colored motor dot on the left (always visible so LT cyan & RT amber always stand out)
+        float dotSize = 8f;
+        float dotX = 11f;
+        float dotY = (Height - dotSize) / 2f;
+        using (var dotBrush = new SolidBrush(Color.FromArgb(Enabled ? (isActive ? 255 : 210) : 100, accent)))
+            g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
+
+        // Motor label in signature color (bright white when custom selected)
+        Color labelCol = !Enabled
+            ? IdleMark
+            : isActive && !isFollowPreview
+                ? Color.White
+                : accent;
+        using var labelFont = new Font("Microsoft YaHei UI", 8.8f, isActive ? FontStyle.Bold : FontStyle.Regular);
+        var textRect = new RectangleF(dotX + dotSize + 7f, 0, Math.Max(10f, Width - 56f), Height);
+        using var textBrush = new SolidBrush(labelCol);
+        var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+        g.DrawString(Text, labelFont, textBrush, textRect, sf);
+
+        // Right-side state indicator
+        if (isActive && isFollowPreview)
+        {
+            using var badgeFont = new Font("Microsoft YaHei UI", 7.2f, FontStyle.Bold);
+            var textSize = g.MeasureString("全局", badgeFont);
+            float badgeW = MathF.Ceiling(textSize.Width) + 8f;
+            float badgeH = MathF.Ceiling(textSize.Height) + 2f;
+            var badgeRect = new RectangleF(Width - badgeW - 7f, (Height - badgeH) / 2f, badgeW, badgeH);
+            using var badgePath = RoundedRect(badgeRect, 4f);
+            using var badgeFill = new SolidBrush(Color.FromArgb(40, accent));
+            g.FillPath(badgeFill, badgePath);
+            using var badgeBrush = new SolidBrush(accent);
+            var centerSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+            g.DrawString("全局", badgeFont, badgeBrush, badgeRect, centerSf);
+        }
+        else if (isActive)
+        {
+            using var markFont = new Font("Segoe UI", 10f, FontStyle.Bold);
+            using var markBrush = new SolidBrush(accent);
+            var markRect = new RectangleF(Width - 26f, 0, 18f, Height);
+            var centerSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("✓", markFont, markBrush, markRect, centerSf);
+        }
+        else
+        {
+            using var markFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+            using var markBrush = new SolidBrush(IdleMark);
+            var markRect = new RectangleF(Width - 24f, 0, 16f, Height);
+            var centerSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("○", markFont, markBrush, markRect, centerSf);
+        }
+    }
+
+    private static GraphicsPath RoundedRect(RectangleF rect, float radius)
+    {
+        float d = Math.Min(radius * 2f, Math.Min(rect.Width, rect.Height));
+        var path = new GraphicsPath();
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 }
 

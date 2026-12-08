@@ -206,8 +206,8 @@ internal sealed class TrayContext : ApplicationContext
                 canMap ? AppIcon.Default : SystemIcons.Warning;
         }
 
-        bool needsTriggers = settings.CurrentPreset?.NeedsTriggerController(settings.VibrationMode)
-            ?? settings.VibrationMode == VibrationMode.Triggers;
+        bool needsTriggers = settings.CurrentPreset?.NeedsTriggerController(settings.GlobalVibrationMotors)
+            ?? VibrationResolver.UsesTriggerMotors(settings.GlobalVibrationMotors);
         bool settingsOpen = form is { Visible: true };
         int targetInterval = settingsOpen ? 40 : 100;
         if (refresh.Interval != targetInterval)

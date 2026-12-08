@@ -22,14 +22,18 @@ internal static class PresetUiSmoke
         var updated = p0 with
         {
             Bindings = p0.Bindings
-                .SetItem(Buttons.LT, new(BindingAction.PreviousPage, default, new(VibrationTarget.LeftTrigger, 20, 55)))
-                .SetItem(Buttons.RT, new(BindingAction.NextPage, default, new(VibrationTarget.RightTrigger, 20, 55)))
-                .SetItem(Buttons.A, new(BindingAction.NextPage, default, new(VibrationTarget.BothGrips)))
-                .SetItem(Buttons.B, new(BindingAction.PreviousPage, default, new(VibrationTarget.RightGrip, 30, 70)))
-                .SetItem(Buttons.L3, new(BindingAction.LeftClick, default, new(VibrationTarget.LeftGrip, 25, 45)))
+                .SetItem(Buttons.LT, new(BindingAction.PreviousPage, default, ButtonVibration.Custom(VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip, 20, 55)))
+                .SetItem(Buttons.RT, new(BindingAction.NextPage, default, ButtonVibration.Global()))
+                .SetItem(Buttons.A, new(BindingAction.NextPage, default, ButtonVibration.Custom(VibrationMotors.BothGrips)))
+                .SetItem(Buttons.B, new(BindingAction.PreviousPage, default, ButtonVibration.Custom(VibrationMotors.RightGrip, 30, 70)))
+                .SetItem(Buttons.L3, new(BindingAction.LeftClick, default, ButtonVibration.Custom(VibrationMotors.LeftGrip, 25, 45)))
                 .SetItem(Buttons.LeftStickRight, KindleController.Core.Binding.Key(0x27, trigger: KeyTrigger.Hold))
         };
-        var prefs = new Preferences { Presets = MappingPreset.Defaults.SetItem(0, updated) };
+        var prefs = new Preferences
+        {
+            GlobalVibrationMotors = VibrationMotors.RightTrigger | VibrationMotors.RightGrip,
+            Presets = MappingPreset.Defaults.SetItem(0, updated)
+        };
         using var form = new SettingsForm(prefs, _ => true, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => true, () => { });
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-2000, -2000);
@@ -49,6 +53,12 @@ internal static class PresetUiSmoke
         form.SelectButtonForTest(Buttons.LT);
         Application.DoEvents();
         Capture("real-app-mapping.png");
+        form.SelectButtonForTest(Buttons.RT);
+        Application.DoEvents();
+        Capture("real-app-follow-global.png");
+        form.SelectGlobalForTest();
+        Application.DoEvents();
+        Capture("real-app-global.png");
         form.SelectButtonForTest(Buttons.LeftStickRight);
         Application.DoEvents();
         Capture("real-app-stick-direction.png");
@@ -94,12 +104,15 @@ internal static class PresetUiSmoke
                 var settings = Application.OpenForms.OfType<SettingsForm>().Single();
                 var picker = Find<ComboBox>(settings, control => control.AccessibleName == "编辑预设");
                 Require(picker.SelectedIndex == 1, "设置页未选中当前预设");
-                var vibration = Find<ComboBox>(settings, control => control.AccessibleName == "震动模式");
-                Require(vibration.SelectedIndex == 0, "默认震动模式异常");
-                vibration.SelectedIndex = 1;
-                Require(file.Load().VibrationMode == VibrationMode.Grips, "震动模式在保存前已生效");
-                Require(FindButton(settings, "试左侧").Visible && FindButton(settings, "试右侧").Visible,
-                    "试震按钮未显示");
+                Require(!Descendants(settings).Any(control => control.AccessibleName == "震动模式"),
+                    "旧版底部震动模式下拉框仍存在");
+                settings.SelectGlobalForTest();
+                // Default global is BothGrips (LeftGrip | RightGrip). Toggle LeftTrigger ON and RightGrip OFF -> LeftTrigger | LeftGrip
+                Find<Button>(settings, button => button.AccessibleName == "全局震动_左扳机").PerformClick();
+                Find<Button>(settings, button => button.AccessibleName == "全局震动_右握把").PerformClick();
+                Require(file.Load().GlobalVibrationMotors == VibrationMotors.BothGrips, "全局震动在保存前已生效");
+                Require(Find<Button>(settings, b => b.AccessibleName == "试震全局默认效果").Visible,
+                    "全局试震按钮未显示");
                 picker.SelectedIndex = 2;
                 Require(!Descendants(settings).Any(control => control.Text is "选择窗口…" or "目标窗口状态"),
                     "设置页仍显示窗口关联");
@@ -131,6 +144,9 @@ internal static class PresetUiSmoke
                     Require(capture.PreFilterMessage(ref key), "录入窗口未接收按键");
                     FindButton(capture, "确定").PerformClick();
                 });
+                // Click Follow Global first, then toggle RightGrip to test smooth FollowGlobal -> Custom handoff,
+                // then toggle LeftTrigger and LeftGrip off leaving RightGrip + RightTrigger -> verify multi-select!
+                Find<Button>(settings, button => button.AccessibleName == "震动模式_跟随全局").PerformClick();
                 Find<Button>(settings, button => button.AccessibleName == "震动目标_右握把").PerformClick();
                 var customVib = Find<CheckBox>(settings, cb => cb.AccessibleName == "单独调节震动参数");
                 customVib.Checked = true;
@@ -139,6 +155,7 @@ internal static class PresetUiSmoke
 
                 settings.SelectButtonForTest(Buttons.View);
                 Find<Button>(settings, button => button.AccessibleName == "震动目标_左握把").PerformClick();
+                Find<Button>(settings, button => button.AccessibleName == "震动目标_左扳机").PerformClick();
 
                 // Test virtual mouse selection (RightClick + Hold)
                 settings.SelectButtonForTest(Buttons.R3);
@@ -162,17 +179,20 @@ internal static class PresetUiSmoke
 
                 var loaded = file.Load();
                 Require(loaded.ActivePreset == MappingPreset.Defaults[1].Id, "保存影响了当前预设");
-                Require(loaded.VibrationMode == VibrationMode.Triggers, "震动模式未保存");
+                Require(loaded.GlobalVibrationMotors == (VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip),
+                    "全局默认震动多选组合未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.X].Shortcut == new Shortcut(0x5A), "录入的按键未保存");
-                Require(loaded.Presets[2].Bindings[Buttons.X].Vibration == new ButtonVibration(VibrationTarget.RightGrip, 45, 95),
-                    "单键自定义震动未保存");
+                Require(loaded.Presets[2].Bindings[Buttons.X].Vibration ==
+                    ButtonVibration.Custom(VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip | VibrationMotors.RightGrip, 45, 95),
+                    "跟随全局转自定义多选震动未保存");
                 var heldBinding = loaded.Presets[2].Bindings[Buttons.Y];
                 Require(heldBinding.Trigger == KeyTrigger.Hold && heldBinding.Shortcut.OutputKeys().SequenceEqual(new ushort[] { 0xA3, 0xA1, 0x5B }),
                     "虚拟键盘点选组合键和按住保持未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.R3] is
                     { Action: BindingAction.RightClick, Trigger: KeyTrigger.Hold }, "鼠标右键和按住保持未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.View] is
-                    { Action: BindingAction.Vibration, Vibration.Target: VibrationTarget.LeftGrip }, "独立震动未保存");
+                    { Action: BindingAction.Vibration, Vibration: { FollowGlobal: false, Motors: VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip } },
+                    "独立多马达震动未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.LeftStickRight] == KindleController.Core.Binding.Key(0x27, trigger: KeyTrigger.Hold) &&
                     loaded.Presets[2].Bindings[Buttons.RightStickUp] == KindleController.Core.Binding.Key(0x57, trigger: KeyTrigger.Hold), "左右摇杆方向未保存");
                 Require(loaded.Presets[2].Bindings[Buttons.LT].Trigger == KeyTrigger.Repeat, "扳机连发未保存");
@@ -187,8 +207,8 @@ internal static class PresetUiSmoke
                 Require(GetPresetItems(menu)[1].Checked, "重新启动未恢复上次选中的预设");
                 menu.Items[0].PerformClick();
                 var settings = Application.OpenForms.OfType<SettingsForm>().Single();
-                Require(Find<ComboBox>(settings, control => control.AccessibleName == "震动模式").SelectedIndex == 1,
-                    "重新启动未恢复震动模式");
+                Require(file.Load().GlobalVibrationMotors == (VibrationMotors.LeftTrigger | VibrationMotors.LeftGrip),
+                    "重新启动未恢复全局震动多选组合");
                 var picker = Find<ComboBox>(settings, control => control.AccessibleName == "编辑预设");
                 picker.SelectedIndex = 2;
                 settings.SelectButtonForTest(Buttons.LeftStickRight);

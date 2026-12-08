@@ -172,12 +172,12 @@ public sealed class Mapping
             {
                 case BindingAction.PreviousPage:
                     previous |= active;
-                    if (active && vibration.Target != VibrationTarget.None)
+                    if (active && !vibration.IsOff)
                         (previousVibrations ??= []).Add(new(button, vibration));
                     break;
                 case BindingAction.NextPage:
                     next |= active;
-                    if (active && vibration.Target != VibrationTarget.None)
+                    if (active && !vibration.IsOff)
                         (nextVibrations ??= []).Add(new(button, vibration));
                     break;
                 case BindingAction.LeftClick:
@@ -194,7 +194,7 @@ public sealed class Mapping
                     {
                         if ((down & ~holdBlocked & button) != 0)
                             heldMouse |= mouseBtn;
-                        if ((newlyPressed & button) != 0 && vibration.Target != VibrationTarget.None)
+                        if ((newlyPressed & button) != 0 && !vibration.IsOff)
                             (vibrations ??= []).Add(new(button, vibration));
                     }
                     else if (binding.Trigger == KeyTrigger.Repeat)
@@ -206,19 +206,19 @@ public sealed class Mapping
                             if (binding.Action == BindingAction.LeftClick)
                             {
                                 click = true;
-                                if (vibration.Target != VibrationTarget.None)
+                                if (!vibration.IsOff)
                                     (clickVibrations ??= []).Add(new(button, vibration));
                             }
                             else if (binding.Action == BindingAction.RightClick)
                             {
                                 rightClick = true;
-                                if (vibration.Target != VibrationTarget.None)
+                                if (!vibration.IsOff)
                                     (rightClickVibrations ??= []).Add(new(button, vibration));
                             }
                             else
                             {
                                 middleClick = true;
-                                if (vibration.Target != VibrationTarget.None)
+                                if (!vibration.IsOff)
                                     (middleClickVibrations ??= []).Add(new(button, vibration));
                             }
                         }
@@ -228,19 +228,19 @@ public sealed class Mapping
                         if (binding.Action == BindingAction.LeftClick)
                         {
                             click = true;
-                            if (vibration.Target != VibrationTarget.None)
+                            if (!vibration.IsOff)
                                 (clickVibrations ??= []).Add(new(button, vibration));
                         }
                         else if (binding.Action == BindingAction.RightClick)
                         {
                             rightClick = true;
-                            if (vibration.Target != VibrationTarget.None)
+                            if (!vibration.IsOff)
                                 (rightClickVibrations ??= []).Add(new(button, vibration));
                         }
                         else
                         {
                             middleClick = true;
-                            if (vibration.Target != VibrationTarget.None)
+                            if (!vibration.IsOff)
                                 (middleClickVibrations ??= []).Add(new(button, vibration));
                         }
                     }
@@ -257,14 +257,14 @@ public sealed class Mapping
                         if ((newlyPressed & button) != 0)
                         {
                             discreteWheel += delta;
-                            if (vibration.Target != VibrationTarget.None)
+                            if (!vibration.IsOff)
                                 (vibrations ??= []).Add(new(button, vibration));
                         }
                     }
                     else if ((pressed & button) != 0)
                     {
                         discreteWheel += delta;
-                        if (vibration.Target != VibrationTarget.None)
+                        if (!vibration.IsOff)
                             (vibrations ??= []).Add(new(button, vibration));
                     }
                     break;
@@ -277,7 +277,7 @@ public sealed class Mapping
                         if (binding.Trigger == KeyTrigger.Repeat)
                             (repeatTargets ??= []).Add(keys[^1]);
                     }
-                    if ((newlyPressed & button) != 0 && vibration.Target != VibrationTarget.None)
+                    if ((newlyPressed & button) != 0 && !vibration.IsOff)
                         (vibrations ??= []).Add(new(button, vibration));
                     break;
                 case BindingAction.Keyboard when (pressed & button) != 0:
@@ -308,7 +308,7 @@ public sealed class Mapping
                             else moveRx = rx;
                         }
                     }
-                    if ((newlyPressed & button) != 0 && vibration.Target != VibrationTarget.None)
+                    if ((newlyPressed & button) != 0 && !vibration.IsOff)
                         (vibrations ??= []).Add(new(button, vibration));
                     break;
             }

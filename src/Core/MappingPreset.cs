@@ -53,58 +53,57 @@ public enum MouseButtonFlags
     Middle = 4
 }
 
-public enum VibrationTarget
+[Flags]
+public enum VibrationMotors
 {
-    FollowGlobal,
-    None,
-    LeftTrigger,
-    RightTrigger,
-    BothTriggers,
-    LeftGrip,
-    RightGrip,
-    BothGrips
+    None = 0,
+    LeftTrigger = 1,
+    RightTrigger = 2,
+    LeftGrip = 4,
+    RightGrip = 8,
+    BothTriggers = LeftTrigger | RightTrigger,
+    BothGrips = LeftGrip | RightGrip,
+    All = BothTriggers | BothGrips
 }
 
 public readonly record struct ButtonVibration(
-    VibrationTarget Target = VibrationTarget.FollowGlobal,
+    bool FollowGlobal = true,
+    VibrationMotors Motors = VibrationMotors.None,
     int? Percent = null,
     int? Milliseconds = null)
 {
+    public static ButtonVibration Global(int? percent = null, int? milliseconds = null) =>
+        new(true, VibrationMotors.None, percent, milliseconds);
+
+    public static ButtonVibration Off => new(false, VibrationMotors.None);
+
+    public static ButtonVibration Custom(VibrationMotors motors, int? percent = null, int? milliseconds = null) =>
+        new(false, motors, percent, milliseconds);
+
+    [JsonIgnore] public bool IsOff => !FollowGlobal && Motors == VibrationMotors.None;
+
     [JsonIgnore] public bool IsValid =>
-        Enum.IsDefined(Target) &&
+        (Motors & ~VibrationMotors.All) == 0 &&
+        (!FollowGlobal || Motors == VibrationMotors.None) &&
         (!Percent.HasValue || Percent.Value is >= 0 and <= 100) &&
         (!Milliseconds.HasValue || Milliseconds.Value is >= 10 and <= 250);
 }
 
 public static class VibrationResolver
 {
-    private const Buttons LeftSideButtons =
-        Buttons.LT | Buttons.LB | Buttons.L3 | Buttons.Up | Buttons.Down | Buttons.Left | Buttons.Right | Buttons.View |
-        StickDirections.Left;
+    public static VibrationMotors ResolveMotors(ButtonVibration config, VibrationMotors globalMotors) =>
+        config.FollowGlobal ? globalMotors : config.Motors;
 
-    public static bool IsLeftSide(Buttons button) => (button & LeftSideButtons) != 0;
+    public static bool UsesTriggerMotors(VibrationMotors motors) =>
+        (motors & VibrationMotors.BothTriggers) != 0;
 
-    public static VibrationTarget ResolveTarget(VibrationTarget target, VibrationMode globalMode, Buttons source)
-    {
-        if (target != VibrationTarget.FollowGlobal)
-            return target;
-        return globalMode == VibrationMode.Triggers
-            ? (IsLeftSide(source) ? VibrationTarget.LeftTrigger : VibrationTarget.RightTrigger)
-            : VibrationTarget.BothGrips;
-    }
+    public static bool UsesGripMotors(VibrationMotors motors) =>
+        (motors & VibrationMotors.BothGrips) != 0;
 
-    public static bool UsesTriggerMotors(VibrationTarget resolved) =>
-        resolved is VibrationTarget.LeftTrigger or VibrationTarget.RightTrigger or VibrationTarget.BothTriggers;
-
-    public static bool UsesGripMotors(VibrationTarget resolved) =>
-        resolved is VibrationTarget.LeftGrip or VibrationTarget.RightGrip or VibrationTarget.BothGrips;
-
-    public static VibrationEffect Resolve(ButtonVibration config, Buttons source, Preferences settings) =>
-        new(config.Target,
+    public static VibrationEffect Resolve(ButtonVibration config, Preferences settings) =>
+        new(ResolveMotors(config, settings.GlobalVibrationMotors),
             config.Percent ?? settings.VibrationPercent,
-            config.Milliseconds ?? settings.VibrationMilliseconds,
-            settings.VibrationMode,
-            source);
+            config.Milliseconds ?? settings.VibrationMilliseconds);
 }
 
 public readonly record struct Binding(BindingAction Action, Shortcut Shortcut = default, ButtonVibration? Vibration = null,
@@ -125,20 +124,19 @@ public readonly record struct Binding(BindingAction Action, Shortcut Shortcut = 
         (Action == BindingAction.Keyboard ? Shortcut.IsValid : Enum.IsDefined(Action) && Shortcut == default) &&
         Enum.IsDefined(Trigger) &&
         (Trigger == KeyTrigger.Once || (Trigger == KeyTrigger.Hold ? SupportsHold : SupportsTrigger)) &&
-        (Action != BindingAction.Vibration || Vibration is { Target: not VibrationTarget.None }) &&
+        (Action != BindingAction.Vibration || Vibration is { IsOff: false }) &&
         (!Vibration.HasValue || Vibration.Value.IsValid);
 
     public ButtonVibration EffectiveVibration(Buttons button) =>
-        Vibration ?? new ButtonVibration((button & (Buttons.LT | Buttons.RT)) != 0
-            ? VibrationTarget.FollowGlobal : VibrationTarget.None);
+        Vibration ?? ((button & (Buttons.LT | Buttons.RT)) != 0
+            ? ButtonVibration.Global() : ButtonVibration.Off);
 }
 
 public sealed record MappingPreset(Guid Id, string Name, ImmutableDictionary<Buttons, Binding> Bindings)
 {
-    public bool NeedsTriggerController(VibrationMode globalMode) =>
-        globalMode == VibrationMode.Triggers ||
+    public bool NeedsTriggerController(VibrationMotors globalMotors) =>
         Bindings.Any(entry => VibrationResolver.UsesTriggerMotors(
-            VibrationResolver.ResolveTarget(entry.Value.EffectiveVibration(entry.Key).Target, globalMode, entry.Key)));
+            VibrationResolver.ResolveMotors(entry.Value.EffectiveVibration(entry.Key), globalMotors)));
 
     [JsonIgnore] public bool IsValid => Id != Guid.Empty && !string.IsNullOrWhiteSpace(Name) &&
         !Name.Any(char.IsControl) && Bindings is not null &&

@@ -5,11 +5,9 @@ using System.Text.Json.Serialization;
 
 namespace KindleController.Core;
 
-public enum VibrationMode { Grips, Triggers }
-
 public sealed record Preferences
 {
-    public VibrationMode VibrationMode { get; init; }
+    public VibrationMotors GlobalVibrationMotors { get; init; } = VibrationMotors.BothGrips;
     public int VibrationPercent { get; init; } = 15;
     public int VibrationMilliseconds { get; init; } = 60;
     public int MouseSpeed { get; init; } = 900;
@@ -27,7 +25,7 @@ public sealed record Preferences
     [JsonIgnore] public int TriggerRelease => TriggerThreshold * 5 / 8;
 
     [JsonIgnore] public bool IsValid =>
-        Enum.IsDefined(VibrationMode) && VibrationPercent is >= 0 and <= 100 &&
+        (GlobalVibrationMotors & ~VibrationMotors.All) == 0 && VibrationPercent is >= 0 and <= 100 &&
         VibrationMilliseconds is >= 10 and <= 250 &&
         MouseSpeed is >= 100 and <= 2500 && LeftDeadZone is >= 5 and <= 60 &&
         ScrollSpeed is >= 1 and <= 20 && RightDeadZone is >= 5 and <= 60 &&
@@ -48,6 +46,7 @@ public sealed class PreferencesFile(string path)
             using var stream = File.OpenRead(path);
             if (JsonNode.Parse(stream) is not JsonObject config)
                 throw new JsonException("Invalid settings.");
+            MigrateGlobalVibration(config);
             if (!config.ContainsKey("Presets") || config["Presets"] is JsonObject)
                 MigratePresets(config);
             else if (config["Presets"] is JsonArray presets)
@@ -55,7 +54,10 @@ public sealed class PreferencesFile(string path)
                 {
                     MigrateStickBindings(entry);
                     if (entry["Bindings"] is JsonObject bindings)
+                    {
                         MigrateKeyTriggers(bindings);
+                        MigrateButtonVibrations(bindings);
+                    }
                 }
             // Older files' window associations are ignored as unknown properties.
             var preferences = config.Deserialize<Preferences>(JsonOptions);
@@ -88,6 +90,7 @@ public sealed class PreferencesFile(string path)
                 if ((legacy[keys[index]] as JsonObject)?["Bindings"] is not JsonObject bindingNodes)
                     throw new JsonException("Invalid legacy preset bindings.");
                 MigrateKeyTriggers(bindingNodes);
+                MigrateButtonVibrations(bindingNodes);
                 var bindings = bindingNodes.Deserialize<ImmutableDictionary<Buttons, Binding>>(JsonOptions)
                     ?? throw new JsonException("Invalid legacy preset bindings.");
                 if (index == 0)
@@ -144,6 +147,44 @@ public sealed class PreferencesFile(string path)
                 throw new JsonException("Invalid legacy key trigger.");
             if (wasHeld)
                 binding["Trigger"] = (int)KeyTrigger.Hold;
+        }
+    }
+
+    private static void MigrateGlobalVibration(JsonObject config)
+    {
+        if (!config.TryGetPropertyValue("VibrationMode", out var modeNode))
+            return;
+        if (modeNode is not JsonValue value || !value.TryGetValue<int>(out int mode) || mode is not (0 or 1))
+            throw new JsonException("Invalid legacy vibration mode.");
+        if (!config.ContainsKey("GlobalVibrationMotors"))
+            config["GlobalVibrationMotors"] = (int)(mode == 1 ? VibrationMotors.BothTriggers : VibrationMotors.BothGrips);
+    }
+
+    private static void MigrateButtonVibrations(JsonObject bindings)
+    {
+        foreach (var (_, node) in bindings)
+        {
+            if (node is not JsonObject binding || binding["Vibration"] is not JsonObject vib)
+                continue;
+            if (!vib.TryGetPropertyValue("Target", out var targetNode) ||
+                vib.ContainsKey("FollowGlobal") || vib.ContainsKey("Motors"))
+                continue;
+            if (targetNode is not JsonValue value || !value.TryGetValue<int>(out int target))
+                throw new JsonException("Invalid legacy vibration target.");
+            (bool follow, VibrationMotors motors) = target switch
+            {
+                0 => (true, VibrationMotors.None),
+                1 => (false, VibrationMotors.None),
+                2 => (false, VibrationMotors.LeftTrigger),
+                3 => (false, VibrationMotors.RightTrigger),
+                4 => (false, VibrationMotors.BothTriggers),
+                5 => (false, VibrationMotors.LeftGrip),
+                6 => (false, VibrationMotors.RightGrip),
+                7 => (false, VibrationMotors.BothGrips),
+                _ => throw new JsonException("Invalid legacy vibration target.")
+            };
+            vib["FollowGlobal"] = follow;
+            vib["Motors"] = (int)motors;
         }
     }
 
